@@ -442,6 +442,11 @@ async fn blank_compaction_replies_stay_out_of_the_history() -> Result<()> {
 
     let requests = chat_requests(&server).await;
     assert!(requests.iter().filter(|r| is_compaction(r)).count() >= 3);
+    // A turn ran after the failed compaction (it would carry what was left).
+    assert!(
+        requests.iter().filter(|r| !is_compaction(r)).count() >= 2,
+        "{requests:#?}"
+    );
     // The failed compaction left nothing behind: one assistant message per
     // answered turn, none blank.
     for request in requests.iter().filter(|r| !is_compaction(r)) {
