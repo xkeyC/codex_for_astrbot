@@ -42,11 +42,31 @@ fn envelopes(items: &[ResponseItem]) -> Vec<ResponseItemEnvelope> {
         .collect()
 }
 
+fn t(items: &[ResponseItem]) -> Vec<i64> {
+    items.iter().map(tokens).collect()
+}
+
+fn open_calls(items: &[ResponseItem]) -> std::collections::HashSet<String> {
+    let mut open = std::collections::HashSet::new();
+    for (id, is_output) in items.iter().filter_map(call_link) {
+        if is_output {
+            open.remove(&id);
+        } else {
+            open.insert(id);
+        }
+    }
+    open
+}
+
 #[test]
-fn needs_parts_above_the_history_budget() {
-    assert!(!needs_parts(150_000, 262_144));
-    assert!(needs_parts(200_000, 262_144));
-    assert!(needs_parts(330_549, 262_144));
+fn one_request_fits_with_room_for_the_summary() {
+    // 262k window, auto compaction at 200k: one request (62k left for the output).
+    assert!(fits_one_request(200_000, 262_144));
+    assert!(fits_one_request(229_000, 262_144));
+    assert!(!fits_one_request(240_000, 262_144));
+    assert!(!fits_one_request(330_549, 262_144));
+    assert_eq!(output_room(262_144), 32_768);
+    assert_eq!(output_room(16_000), 4_096);
 }
 
 #[test]
@@ -64,22 +84,22 @@ fn conversation_starts_after_the_instruction_prefix() {
     assert_eq!(conversation_start(&envelopes(&[developer("rules")])), None);
 }
 
-fn open_calls(items: &[ResponseItem]) -> std::collections::HashSet<String> {
-    let mut open = std::collections::HashSet::new();
-    for (id, is_output) in items.iter().filter_map(call_link) {
-        if is_output {
-            open.remove(&id);
-        } else {
-            open.insert(id);
-        }
-    }
-    open
+#[test]
+fn the_compaction_prompt_is_a_developer_message() {
+    let ResponseItem::Message { role, content, .. } = compaction_instruction("Summarize.\n") else {
+        panic!("a message");
+    };
+    assert_eq!(role, "developer");
+    let ContentItem::InputText { text } = &content[0] else {
+        panic!("text");
+    };
+    assert!(text.starts_with("Summarize.\n\n"), "{text}");
+    assert!(text.contains(NO_TOOLS_NOTE));
 }
 
-#[test]
-fn part_end_never_separates_a_call_from_its_output() {
+fn sample() -> Vec<ResponseItem> {
     let big = "x".repeat(4_000); // ~1000 tokens
-    let items = [
+    vec![
         user("q1"),
         call("c1"),
         output("c1", &big),
@@ -90,77 +110,104 @@ fn part_end_never_separates_a_call_from_its_output() {
         assistant("a1"),
         user("q2"),
         assistant("a2"),
-    ];
+        user("q3"),
+        call("c4"),
+        output("c4", &big),
+        assistant("a3"),
+    ]
+}
+
+#[test]
+fn the_kept_part_never_starts_inside_a_call() {
+    let items = sample();
+    let tokens = t(&items);
     for budget in [1, 50, 500, 1_200, 2_500, 10_000, 1_000_000] {
-        let end = part_end(&items, 0, budget).expect("a cut");
-        assert!(end > 0 && end < items.len(), "budget {budget}: cut {end}");
+        let cut = kept_start(&items, &tokens, 0, budget);
+        assert!(cut > 0 && cut <= items.len(), "budget {budget}: cut {cut}");
+        assert!(
+            open_calls(&items[..cut]).is_empty(),
+            "budget {budget}: cut {cut} leaves a call without its output"
+        );
+        let kept: i64 = tokens[cut..].iter().sum();
+        assert!(kept <= budget, "budget {budget}: keeps {kept}");
+    }
+}
+
+#[test]
+fn the_kept_part_prefers_whole_user_turns() {
+    let items = sample();
+    let tokens = t(&items);
+    let last_turn: i64 = tokens[10..].iter().sum();
+    // Room for exactly the last turn: it starts at that turn.
+    assert_eq!(kept_start(&items, &tokens, 0, last_turn), 10);
+    // Room for two turns: both are kept.
+    let two_turns: i64 = tokens[8..].iter().sum();
+    assert_eq!(kept_start(&items, &tokens, 0, two_turns), 8);
+    // Everything fits: something is still left to summarize.
+    assert!(kept_start(&items, &tokens, 0, 1_000_000) > 0);
+    // Not even the last item fits: nothing is kept.
+    assert_eq!(kept_start(&items, &tokens, 0, 0), items.len());
+}
+
+#[test]
+fn piece_end_never_separates_a_call_from_its_output() {
+    let items = sample();
+    let tokens = t(&items);
+    for budget in [1, 50, 500, 1_200, 2_500, 10_000, 1_000_000] {
+        let end = piece_end(&items, &tokens, 0, items.len(), budget);
+        assert!(end > 0 && end <= items.len(), "budget {budget}: cut {end}");
         assert!(
             open_calls(&items[..end]).is_empty(),
             "budget {budget}: cut {end} leaves a call without its output"
         );
     }
     // Inside c2..c3 there is no valid cut, so a small budget never lands there.
-    assert!(![4, 5, 6].contains(&part_end(&items, 3, 1).unwrap()));
+    assert!(![4, 5, 6].contains(&piece_end(&items, &tokens, 3, items.len(), 1)));
+    // A piece never passes its end.
+    assert_eq!(piece_end(&items, &tokens, 0, 8, 1_000_000), 8);
 }
 
 #[test]
-fn part_end_prefers_a_turn_boundary_and_keeps_the_last_item() {
+fn piece_end_prefers_a_turn_boundary() {
     let items = [
         user("q1"),
         assistant("a1"),
         user("q2"),
         assistant("a2"),
         user("q3"),
+        assistant("a3"),
     ];
-    // Everything fits: the cut lands before the last user turn, never past it.
-    let end = part_end(&items, 0, 1_000_000).unwrap();
-    assert_eq!(end, 4);
-    assert!(is_user_turn_boundary(&items[end]));
-    // A single item cannot be split.
-    assert_eq!(part_end(&[user("only")], 0, 10), None);
-    // Nothing after the start but the last item.
-    assert_eq!(part_end(&items, 4, 10), None);
+    let tokens = t(&items);
+    let up_to_q3: i64 = tokens[..4].iter().sum();
+    assert_eq!(piece_end(&items, &tokens, 0, items.len(), up_to_q3 + 1), 4);
+    assert!(is_user_turn_boundary(&items[4]));
 }
 
 #[test]
-fn part_end_takes_one_oversized_item_rather_than_none() {
-    let huge = "y".repeat(400_000);
+fn an_oversized_item_is_a_piece_of_its_own_and_is_clipped() {
+    let huge = format!("{}needle-7731{}", "y".repeat(200_000), "y".repeat(200_000));
     let items = [user(&huge), assistant("a"), user("q")];
-    assert_eq!(part_end(&items, 0, 100), Some(1));
-}
-
-#[test]
-fn render_part_keeps_everything_but_media() {
+    let tokens = t(&items);
+    assert_eq!(piece_end(&items, &tokens, 0, items.len(), 100), 1);
+    let clipped = clip_item(&items[0], 1_000);
+    assert!(tokens_of(&clipped) <= 1_100, "{}", tokens_of(&clipped));
+    let small = clip_item(&items[1], 1_000);
+    assert_eq!(small, items[1]);
     let image = item(json!({"type": "message", "role": "user", "content": [
         {"type": "input_text", "text": "look"},
-        {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}
+        {"type": "input_image", "image_url": format!("data:image/png;base64,{}", "A".repeat(400_000))}
     ]}));
-    let long = format!("{}needle-7731{}", "z".repeat(100_000), "z".repeat(100_000));
-    let text = render_part(&[image, call("c1"), output("c1", &long)]);
-    assert!(text.contains("[user]\nlook"));
-    assert!(!text.contains("base64"));
-    assert!(text.contains("[function_call]"));
+    let clipped = clip_item(&image, 1_000);
     assert!(
-        text.contains("needle-7731"),
-        "the middle of a long output survives"
+        serde_json::to_string(&clipped)
+            .unwrap()
+            .contains("[inline data omitted]"),
+        "{clipped:?}"
     );
 }
 
-#[test]
-fn split_pieces_covers_the_text_within_the_limit() {
-    let mut text = String::new();
-    for i in 0..5_000 {
-        text.push_str(&format!("第 {i} 行：一些内容 some content\n"));
-    }
-    text.push_str("暗号 copper-heron-5521\n");
-    text.push_str(&"x".repeat(9_000)); // one line longer than a piece
-    let pieces = split_pieces(&text, 4_096);
-    assert!(pieces.len() > 10);
-    assert!(pieces.iter().all(|p| p.len() <= 4_096));
-    assert_eq!(pieces.concat(), text, "nothing dropped or reordered");
-    assert!(pieces.iter().any(|p| p.contains("copper-heron-5521")));
-    // Short text is one piece.
-    assert_eq!(split_pieces("short", 4_096), vec!["short".to_owned()]);
+fn tokens_of(item: &ResponseItem) -> i64 {
+    tokens(item)
 }
 
 #[test]

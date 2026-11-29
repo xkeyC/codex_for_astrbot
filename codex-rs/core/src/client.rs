@@ -2229,7 +2229,21 @@ impl ResponsesHttpExecutor<'_> {
                 )
                 .await;
             }
-            let stream_result = match self.client.chat_wire.as_deref() {
+            let sized_chat;
+            let chat_wire = match (self.client.chat_wire.as_deref(), prompt.max_output_tokens) {
+                // AstrBot: a compaction request's own output limit, over the
+                // provider's extra body.
+                (Some(chat), Some(max_tokens)) => {
+                    let mut chat = chat.clone();
+                    chat.extra_body
+                        .insert("max_tokens".to_string(), max_tokens.into());
+                    chat.remove.retain(|field| field != "max_tokens");
+                    sized_chat = chat;
+                    Some(&sized_chat)
+                }
+                (chat, _) => chat,
+            };
+            let stream_result = match chat_wire {
                 Some(chat) => {
                     // AstrBot: the trace reducer reads Responses-shaped requests, so the
                     // chat wire records the request it translates, not the chat body.

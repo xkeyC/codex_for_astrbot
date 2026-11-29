@@ -48,6 +48,8 @@ mod bridge {
     mod additional_context_compaction;
     #[path = "chat_wire.rs"]
     mod chat_wire;
+    #[path = "compaction_cache.rs"]
+    mod compaction_cache;
     #[path = "dynamic_tool_end_turn.rs"]
     mod dynamic_tool_end_turn;
     #[path = "dynamic_tools_update.rs"]

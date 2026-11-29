@@ -14,6 +14,7 @@
 //! omit_turn_metadata = true
 //! files_api = { expires_seconds = 86400 }
 //! open_model = true
+//! compact_max_output_tokens = "max"
 //!
 //! [model_provider_options.deepseek.models."deepseek-v4.1-flash"]
 //! context_window = 128000
@@ -75,6 +76,12 @@ pub struct ModelProviderOptions {
     /// or not `open_model` is set.
     #[serde(default)]
     pub open_model_switch_notice: Option<String>,
+    /// Chat wire: the `max_tokens` of compaction requests, a token count or
+    /// `"max"` (the model's context window; a server that clamps to the room
+    /// left after the prompt then gives the summary all of it). Unset leaves
+    /// the field out (the server's default). Ordinary requests are unchanged.
+    #[serde(default)]
+    pub compact_max_output_tokens: Option<CompactMaxOutputTokens>,
     /// Model metadata by model slug: any fields of Codex's model info (for
     /// example `context_window`, `auto_compact_token_limit`,
     /// `supported_reasoning_levels` as `[{effort, description}]`,
@@ -84,6 +91,35 @@ pub struct ModelProviderOptions {
     #[serde(default)]
     #[schemars(with = "BTreeMap<String, BTreeMap<String, serde_json::Value>>")]
     pub models: BTreeMap<String, serde_json::Value>,
+}
+
+/// The output limit of a provider's compaction requests.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+#[serde(untagged)]
+pub enum CompactMaxOutputTokens {
+    /// This many tokens.
+    Tokens(u64),
+    /// `"max"`: the model's context window.
+    Named(CompactMaxOutputName),
+}
+
+/// A named output limit.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CompactMaxOutputName {
+    Max,
+}
+
+impl CompactMaxOutputTokens {
+    /// The limit for a model with a `context_window`-token window.
+    pub fn resolve(self, context_window: Option<i64>) -> Option<u64> {
+        match self {
+            Self::Tokens(n) => Some(n),
+            Self::Named(CompactMaxOutputName::Max) => context_window
+                .filter(|w| *w > 0)
+                .and_then(|w| u64::try_from(w).ok()),
+        }
+    }
 }
 
 /// How images go to a provider's Files API.

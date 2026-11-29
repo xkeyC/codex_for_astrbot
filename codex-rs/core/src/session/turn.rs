@@ -1980,6 +1980,7 @@ pub(crate) fn build_prompt(
         ),
         prompt_cache_ttl: turn_context.prompt_cache_ttl,
         cyber_access_program: turn_context.cyber_access_program,
+        max_output_tokens: None,
     }
 }
 

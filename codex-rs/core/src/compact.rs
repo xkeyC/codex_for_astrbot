@@ -284,11 +284,22 @@ async fn run_compact_task_inner_impl(
     }
     let (initial_input_for_turn, _) =
         ResolvedUserInput::into_message(&input, LocalImagePreparation::Process);
+    let cache_shaped = crate::compact_chunked::applies(&step_context);
+    let compact_prompt_text = input_text_only(&input);
 
     let mut history = sess.clone_history().await;
     let input_goal_ids = UserGoalUpdate::message_ids(history.raw_items());
+    // AstrBot: the history as it is, before the compaction prompt (the parts
+    // of an oversized one are replayed from it).
+    let history_before_prompt = history.clone();
+    let compaction_input: ResponseItem = match (cache_shaped, compact_prompt_text.as_deref()) {
+        // The prompt continues the history as a developer message (on the
+        // chat wire a user message in a `<system>` tag), not as the user's.
+        (true, Some(text)) => crate::compact_chunked::compaction_instruction(text),
+        _ => initial_input_for_turn.into(),
+    };
     history.record_items(
-        &[initial_input_for_turn.into()],
+        &[compaction_input],
         turn_context.model_info().truncation_policy.into(),
     );
     let mut fallback_instructions = sess.get_prompt_base_instructions().await;
@@ -301,62 +312,40 @@ async fn run_compact_task_inner_impl(
         // An incremental window has no recorded base item when its instructions are empty.
         fallback_instructions.text.clear();
     }
+    // AstrBot: the request the last sampling request was, continued (same
+    // tools, instructions and effort), so a prefix cache covers all of it.
+    let shape = if cache_shaped {
+        crate::compact_chunked::RequestShape::of_sampling(&sess, &step_context).await
+    } else {
+        crate::compact_chunked::RequestShape::upstream()
+    };
+    let window = step_context
+        .settings
+        .model_info
+        .usable_context_window()
+        .filter(|w| *w > 0);
+    let history_tokens = sess.get_total_token_usage().await.max(
+        history
+            .estimate_token_count_with_base_instructions(&fallback_instructions)
+            .unwrap_or(0),
+    );
 
     let max_retries = turn_context.provider.info().stream_max_retries();
     let mut retries = 0;
+    let mut empty_retried = false;
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
-    // AstrBot: a history larger than this model's window is summarized in
-    // parts first, oldest first, instead of losing its oldest items unread.
-    {
-        let responses_metadata = sess
-            .compaction_responses_metadata(&step_context, compaction_metadata)
-            .await;
-        crate::compact_chunked::summarize_oversized_history(
-            &mut request,
-            &sess,
-            &step_context,
-            &mut client_session,
-            &responses_metadata,
-            &mut history,
-            &fallback_instructions,
-        )
-        .await?;
-    }
+    let mut in_parts = cache_shaped
+        && window.is_some_and(|w| !crate::compact_chunked::fits_one_request(history_tokens, w));
     let compaction_response = loop {
+        if in_parts {
+            break None;
+        }
         // Clone is required because of the loop
-        let mut prompt_history = history.clone();
-        // AstrBot: as for sampling, no other identity's encrypted history.
-        prompt_history.strip_foreign_encrypted_content(&sess.encryption_provenance().await);
-        let mut turn_input = prompt_history
-            .for_prompt(
-                &turn_context.model_info().input_modalities,
-                sess.services.image_store.as_ref(),
-            )
-            .await;
-        sess.services
-            .executed_tool_calls
-            .attach_to_compaction_prompt(&mut turn_input);
+        let turn_input = compaction_prompt_input(&sess, &step_context, &history).await;
         let turn_input_len = turn_input.len();
-        let base_instructions = if turn_input
-            .iter()
-            .any(|item| BaseInstructionsFragment::text_from_item(item).is_some())
-        {
-            BaseInstructions {
-                text: String::new(),
-                provenance: None,
-            }
-        } else {
-            fallback_instructions.clone()
-        };
-        let prompt = Prompt {
-            input: turn_input,
-            base_instructions,
-            prompt_cache_ttl: turn_context.prompt_cache_ttl,
-            cyber_access_program: turn_context.cyber_access_program,
-            ..Default::default()
-        };
+        let prompt = compaction_prompt(&step_context, turn_input, &fallback_instructions, &shape);
         let responses_metadata = sess
             .compaction_responses_metadata(&step_context, compaction_metadata)
             .await;
@@ -373,9 +362,24 @@ async fn run_compact_task_inner_impl(
 
         match attempt_result {
             Ok(response) => {
-                break response;
+                // With the tools offered, a model may call one instead of
+                // summarizing; the same request again hits the cache.
+                let summarized = get_last_assistant_message_from_turn(response.output.iter())
+                    .is_some_and(|summary| !summary.trim().is_empty());
+                if cache_shaped && !summarized && !empty_retried {
+                    tracing::warn!("compaction returned no summary; asking again");
+                    empty_retried = true;
+                    continue;
+                }
+                break Some(response);
             }
             Err(e) if matches!(e.details(), CodexErrorDetails::ContextWindowExceeded) => {
+                if cache_shaped && window.is_some() {
+                    // AstrBot: the oldest part is summarized, the newest kept.
+                    tracing::warn!("compaction request exceeded the window; compacting in parts");
+                    in_parts = true;
+                    continue;
+                }
                 if turn_input_len > 1 {
                     // Trim from the beginning to preserve cache (prefix-based) and keep recent messages intact.
                     error!(
@@ -409,21 +413,121 @@ async fn run_compact_task_inner_impl(
         }
     };
 
-    let history_snapshot = sess.clone_history().await;
-    let summary_suffix = if matches!(compaction_metadata.phase(), CompactionPhase::PostTurn) {
-        get_last_assistant_message_from_turn(compaction_response.output.iter())
-            .filter(|summary| !summary.trim().is_empty())
-            .ok_or_else(|| {
-                CodexErr::Stream(
-                    "Post-turn compaction completed without an assistant summary".to_string(),
-                )
-            })?
-    } else {
-        get_last_assistant_message_from_turn(history_snapshot.raw_items()).unwrap_or_default()
+    let (summary_suffix, new_history, compaction_response_id) = match compaction_response {
+        Some(compaction_response) => {
+            let history_snapshot = sess.clone_history().await;
+            let summary_suffix = if matches!(compaction_metadata.phase(), CompactionPhase::PostTurn)
+            {
+                get_last_assistant_message_from_turn(compaction_response.output.iter())
+                    .filter(|summary| !summary.trim().is_empty())
+                    .ok_or_else(|| {
+                        CodexErr::Stream(
+                            "Post-turn compaction completed without an assistant summary"
+                                .to_string(),
+                        )
+                    })?
+            } else {
+                get_last_assistant_message_from_turn(history_snapshot.raw_items())
+                    .unwrap_or_default()
+            };
+            let summary_text = format!("{SUMMARY_PREFIX}\n{summary_suffix}");
+            let new_history = replacement_from_summary(
+                &history,
+                &history_snapshot,
+                &summary_text,
+                &turn_context,
+            )?;
+            (
+                summary_suffix,
+                new_history,
+                Some(compaction_response.response_id),
+            )
+        }
+        None => {
+            let responses_metadata = sess
+                .compaction_responses_metadata(&step_context, compaction_metadata)
+                .await;
+            let compact_prompt =
+                compact_prompt_text.unwrap_or_else(|| SUMMARIZATION_PROMPT.to_owned());
+            let parts = crate::compact_chunked::compact_in_parts(
+                &mut request,
+                &sess,
+                &step_context,
+                &mut client_session,
+                &responses_metadata,
+                crate::compact_chunked::PartsRequest {
+                    history: &history_before_prompt,
+                    fallback_instructions: &fallback_instructions,
+                    shape: &shape,
+                    compact_prompt: &compact_prompt,
+                    window: window.unwrap_or_default(),
+                    history_tokens,
+                },
+            )
+            .await?;
+            let summary_text = format!("{SUMMARY_PREFIX}\n{}", parts.summary);
+            let mut summary_item = ResponseItemEnvelope::new(ResponseItem::Message {
+                status: None,
+                encrypted_content: None,
+                id: None,
+                role: "user".to_string(),
+                content: vec![ContentItem::InputText { text: summary_text }],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+            });
+            summary_item.set_turn_id_if_missing(&turn_context.sub_id);
+            // The summary, then the newest part as it was: not compacted again.
+            let mut new_history = vec![summary_item];
+            new_history.extend(parts.kept);
+            (parts.summary, new_history, None)
+        }
     };
     let summary_text = format!("{SUMMARY_PREFIX}\n{summary_suffix}");
+    let rendered = world_state.render_full_with_host_roster().await;
+    let (window_number, window_ids) = sess.advance_auto_compact_window().await;
+    let (updates, world_state_baseline) = sess
+        .assemble_initial_context(&replacement_step_context, rendered)
+        .await;
+    let (prefix, context) = split_prefix_updates(updates);
+    let new_history =
+        assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
+    if defer_start {
+        sess.emit_turn_item_started(&turn_context, &compaction_item)
+            .await;
+    }
+    sess.replace_compacted_history(
+        new_history,
+        replacement_step_context.to_turn_context_item(),
+        world_state_baseline,
+        /*rejected_audio_file_ids*/ Default::default(),
+        CompactedHistoryMetadata {
+            input_goal_ids,
+            message: summary_text,
+            window_number,
+            window_ids,
+            compaction_response_id,
+            compaction_model_hash: turn_context.model_info().comp_hash.clone(),
+            reviewer_compaction_hash: None,
+        },
+    )
+    .await;
+    sess.recompute_token_usage(&replacement_step_context.turn)
+        .await;
 
-    let mut new_history = build_compacted_history(&history_snapshot, &summary_text);
+    sess.emit_turn_item_completed(&turn_context, compaction_item)
+        .await;
+    Ok(summary_suffix)
+}
+
+/// Upstream's replacement history: the user messages and the summary
+/// (pending mail placed by its sequence).
+fn replacement_from_summary(
+    history: &ContextManager,
+    history_snapshot: &ContextManager,
+    summary_text: &str,
+    turn_context: &TurnContext,
+) -> CodexResult<Vec<ResponseItemEnvelope>> {
+    let mut new_history = build_compacted_history(history_snapshot, summary_text);
     if let Some(summary_item) = new_history.last_mut() {
         // This replacement history skips `record_conversation_items`; only the appended summary
         // belongs to this compaction turn.
@@ -460,40 +564,68 @@ async fn run_compact_task_inner_impl(
         new_history =
             crate::compact_pending_input::insert_summary(new_history, summary, pending_sequence);
     }
-    let rendered = world_state.render_full_with_host_roster().await;
-    let (window_number, window_ids) = sess.advance_auto_compact_window().await;
-    let (updates, world_state_baseline) = sess
-        .assemble_initial_context(&replacement_step_context, rendered)
-        .await;
-    let (prefix, context) = split_prefix_updates(updates);
-    let new_history =
-        assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
-    if defer_start {
-        sess.emit_turn_item_started(&turn_context, &compaction_item)
-            .await;
-    }
-    sess.replace_compacted_history(
-        new_history,
-        replacement_step_context.to_turn_context_item(),
-        world_state_baseline,
-        /*rejected_audio_file_ids*/ Default::default(),
-        CompactedHistoryMetadata {
-            input_goal_ids,
-            message: summary_text,
-            window_number,
-            window_ids,
-            compaction_response_id: Some(compaction_response.response_id),
-            compaction_model_hash: turn_context.model_info().comp_hash.clone(),
-            reviewer_compaction_hash: None,
-        },
-    )
-    .await;
-    sess.recompute_token_usage(&replacement_step_context.turn)
-        .await;
+    Ok(new_history)
+}
 
-    sess.emit_turn_item_completed(&turn_context, compaction_item)
+/// AstrBot: the text of a compaction input that is text only.
+fn input_text_only(input: &[ResolvedUserInput]) -> Option<String> {
+    let mut texts = Vec::new();
+    for item in input {
+        texts.push(item.as_text()?.to_owned());
+    }
+    (!texts.is_empty()).then(|| texts.join("\n\n"))
+}
+
+/// The input items of a compaction request over `history`, prepared as
+/// sampling prepares its own.
+pub(crate) async fn compaction_prompt_input(
+    sess: &Session,
+    step_context: &StepContext,
+    history: &ContextManager,
+) -> Vec<ResponseItem> {
+    let mut prompt_history = history.clone();
+    // AstrBot: as for sampling, no other identity's encrypted history.
+    prompt_history.strip_foreign_encrypted_content(&sess.encryption_provenance().await);
+    let mut turn_input = prompt_history
+        .for_prompt(
+            &step_context.settings.model_info.input_modalities,
+            sess.services.image_store.as_ref(),
+        )
         .await;
-    Ok(summary_suffix)
+    sess.services
+        .executed_tool_calls
+        .attach_to_compaction_prompt(&mut turn_input);
+    turn_input
+}
+
+/// A compaction request over `input`.
+pub(crate) fn compaction_prompt(
+    step_context: &StepContext,
+    input: Vec<ResponseItem>,
+    fallback_instructions: &BaseInstructions,
+    shape: &crate::compact_chunked::RequestShape,
+) -> Prompt {
+    let base_instructions = if input
+        .iter()
+        .any(|item| BaseInstructionsFragment::text_from_item(item).is_some())
+    {
+        BaseInstructions {
+            text: String::new(),
+            provenance: None,
+        }
+    } else {
+        fallback_instructions.clone()
+    };
+    Prompt {
+        input,
+        tools: Arc::clone(&shape.tools),
+        parallel_tool_calls: shape.parallel_tool_calls,
+        base_instructions,
+        prompt_cache_ttl: step_context.turn.prompt_cache_ttl,
+        cyber_access_program: step_context.turn.cyber_access_program,
+        max_output_tokens: shape.max_output_tokens,
+        ..Default::default()
+    }
 }
 
 pub(crate) struct CompactionAnalyticsAttempt {
@@ -899,19 +1031,21 @@ async fn drain_to_completed(
             step_context,
             &turn_context.model_info().slug,
             cancellation,
+            // The step's settings, as its sampling requests use them: the
+            // effort is part of the prompt, so it must not change.
             client_session.open_model_response(
                 prompt,
-                turn_context.model_info(),
-                &turn_context.session_telemetry,
+                &step_context.settings.model_info,
+                &step_context.session_telemetry,
                 SamplingOptions {
                     reasoning_effort: sess
                         .reasoning_effort_for_request(
-                            &turn_context.initial_settings,
+                            &step_context.settings,
                             RequestEffortUsage::Compaction,
                         )
                         .await,
-                    reasoning_summary: turn_context.reasoning_summary(),
-                    service_tier: turn_context.config.service_tier.clone(),
+                    reasoning_summary: step_context.settings.reasoning_summary,
+                    service_tier: step_context.settings.service_tier.clone(),
                 },
                 responses_metadata,
                 // Rollout tracing currently models remote compaction only; local compaction streams
@@ -945,7 +1079,8 @@ async fn drain_to_completed(
                 ..
             }) => {
                 if !matches!(phase, CompactionPhase::PostTurn) {
-                    for item in std::mem::take(&mut output) {
+                    // AstrBot: the output is also returned (whether it has a summary).
+                    for item in output.iter().cloned() {
                         sess.record_annotated_conversation_items(
                             turn_context,
                             turn_context.model_info(),
@@ -1019,19 +1154,21 @@ pub(crate) async fn drain_summary_only(
             step_context,
             &turn_context.model_info().slug,
             cancellation,
+            // The step's settings, as its sampling requests use them: the
+            // effort is part of the prompt, so it must not change.
             client_session.open_model_response(
                 prompt,
-                turn_context.model_info(),
-                &turn_context.session_telemetry,
+                &step_context.settings.model_info,
+                &step_context.session_telemetry,
                 SamplingOptions {
                     reasoning_effort: sess
                         .reasoning_effort_for_request(
-                            &turn_context.initial_settings,
+                            &step_context.settings,
                             RequestEffortUsage::Compaction,
                         )
                         .await,
-                    reasoning_summary: turn_context.reasoning_summary(),
-                    service_tier: turn_context.config.service_tier.clone(),
+                    reasoning_summary: step_context.settings.reasoning_summary,
+                    service_tier: step_context.settings.service_tier.clone(),
                 },
                 responses_metadata,
                 &InferenceTraceContext::disabled(),

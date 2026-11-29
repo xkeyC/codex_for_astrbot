@@ -759,6 +759,32 @@
       },
       "type": "object"
     },
+    "CompactMaxOutputName": {
+      "description": "A named output limit.",
+      "enum": [
+        "max"
+      ],
+      "type": "string"
+    },
+    "CompactMaxOutputTokens": {
+      "anyOf": [
+        {
+          "description": "This many tokens.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/CompactMaxOutputName"
+            }
+          ],
+          "description": "`\"max\"`: the model's context window."
+        }
+      ],
+      "description": "The output limit of a provider's compaction requests."
+    },
     "ComputerUseConfigToml": {
       "additionalProperties": false,
       "properties": {
@@ -3529,6 +3555,15 @@
       "additionalProperties": false,
       "description": "Options for one provider id.",
       "properties": {
+        "compact_max_output_tokens": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/CompactMaxOutputTokens"
+            }
+          ],
+          "default": null,
+          "description": "Chat wire: the `max_tokens` of compaction requests, a token count or `\"max\"` (the model's context window; a server that clamps to the room left after the prompt then gives the summary all of it). Unset leaves the field out (the server's default). Ordinary requests are unchanged."
+        },
         "compaction": {
           "allOf": [
             {

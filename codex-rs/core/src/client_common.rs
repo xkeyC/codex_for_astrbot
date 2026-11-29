@@ -44,6 +44,10 @@ pub struct Prompt {
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
 
     pub(crate) cyber_access_program: Option<codex_protocol::turn_input::CyberAccessProgram>,
+
+    /// AstrBot: the request's output limit (chat wire `max_tokens`); `None`
+    /// leaves it to the provider. Only compaction requests set it.
+    pub(crate) max_output_tokens: Option<u64>,
 }
 
 impl Default for Prompt {
@@ -57,6 +61,7 @@ impl Default for Prompt {
             output_schema_strict: true,
             prompt_cache_ttl: None,
             cyber_access_program: None,
+            max_output_tokens: None,
         }
     }
 }
