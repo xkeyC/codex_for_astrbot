@@ -263,3 +263,35 @@ fn no_cut_falls_between_the_outputs_of_one_call() {
         assert!(!(2..=4).contains(&end), "budget {budget}: end {end}");
     }
 }
+
+#[test]
+fn a_reused_call_id_keeps_the_cuts_between_its_calls() {
+    let items = [
+        user("q0"),
+        call("x"),
+        output("x", "one"),
+        assistant("a0"),
+        user("q1"),
+        call("x"),
+        output("x", "two"),
+        assistant("a1"),
+        user("q2"),
+        assistant("a2"),
+    ];
+    let cuts = clean_cuts(&items, 0, items.len());
+    assert_eq!(cuts, vec![0, 1, 3, 4, 5, 7, 8, 9, 10]);
+}
+
+#[test]
+fn a_reply_that_calls_a_tool_has_no_summary() {
+    assert_eq!(
+        summary_of(&[assistant("the summary")]),
+        Some("the summary".to_owned())
+    );
+    assert_eq!(
+        summary_of(&[assistant("Let me look first."), call("c1")]),
+        None
+    );
+    assert_eq!(summary_of(&[call("c1")]), None);
+    assert_eq!(summary_of(&[assistant("  ")]), None);
+}

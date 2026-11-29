@@ -80,7 +80,8 @@ impl Respond for Chat {
                 .as_str()
                 .unwrap_or("tool");
             let chunks = [
-                json!({"id": id, "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [
+                json!({"id": id, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Let me look first."}}]}),
+                json!({"id": id, "choices": [{"index": 0, "delta": {"tool_calls": [
                     {"index": 0, "id": format!("call-{text}"), "type": "function",
                      "function": {"name": name, "arguments": "{}"}}]}}]}),
                 json!({"id": id, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
@@ -373,6 +374,8 @@ async fn a_compaction_that_calls_a_tool_is_asked_again() -> Result<()> {
     let text = serde_json::to_string(messages(last))?;
     assert!(text.contains("SUMMARY-2"), "{text}");
     assert!(!has_tool_call(last, "call-SUMMARY-1"), "{text}");
+    // A preamble before a tool call is not a summary.
+    assert!(!text.contains("Let me look first."), "{text}");
     Ok(())
 }
 
@@ -387,8 +390,16 @@ async fn a_compaction_without_a_summary_fails_without_leaving_its_call() -> Resu
     let _ = test.submit_text_turn("second question").await;
 
     let requests = chat_requests(&server).await;
-    let compactions = requests.iter().filter(|r| is_compaction(r)).count();
-    assert!(compactions >= 2, "{requests:#?}");
+    let compactions: Vec<&Value> = requests.iter().filter(|r| is_compaction(r)).collect();
+    // The same request twice, then once without tools; then it gives up.
+    assert_eq!(compactions.len(), 3, "{requests:#?}");
+    assert_eq!(compactions[0]["tools"], compactions[1]["tools"]);
+    assert!(compactions[0].get("tools").is_some());
+    assert_eq!(compactions[2].get("tools"), None);
+    assert_eq!(
+        compactions[2]["reasoning_effort"],
+        compactions[0]["reasoning_effort"]
+    );
     // No earlier answer became the summary, and no call was left behind.
     for request in requests.iter().filter(|r| !is_compaction(r)) {
         let text = serde_json::to_string(messages(request))?;

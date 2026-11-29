@@ -332,7 +332,7 @@ async fn run_compact_task_inner_impl(
 
     let max_retries = turn_context.provider.info().stream_max_retries();
     let mut retries = 0;
-    let mut empty_retried = false;
+    let mut no_summary = 0usize;
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
@@ -345,7 +345,20 @@ async fn run_compact_task_inner_impl(
         // Clone is required because of the loop
         let turn_input = compaction_prompt_input(&sess, &step_context, &history).await;
         let turn_input_len = turn_input.len();
-        let prompt = compaction_prompt(&step_context, turn_input, &fallback_instructions, &shape);
+        // The last resort for a model that keeps calling a tool: no tools.
+        let last_resort;
+        let prompt_shape = if no_summary >= crate::compact_chunked::NO_SUMMARY_RETRIES {
+            last_resort = shape.without_tools();
+            &last_resort
+        } else {
+            &shape
+        };
+        let prompt = compaction_prompt(
+            &step_context,
+            turn_input,
+            &fallback_instructions,
+            prompt_shape,
+        );
         let responses_metadata = sess
             .compaction_responses_metadata(&step_context, compaction_metadata)
             .await;
@@ -364,12 +377,11 @@ async fn run_compact_task_inner_impl(
             Ok(response) => {
                 // With the tools offered, a model may call one instead of
                 // summarizing; the same request again hits the cache.
-                let summarized = get_last_assistant_message_from_turn(response.output.iter())
-                    .is_some_and(|summary| !summary.trim().is_empty());
+                let summarized = crate::compact_chunked::summary_of(&response.output).is_some();
                 if cache_shaped && !summarized {
-                    if !empty_retried {
+                    if no_summary < crate::compact_chunked::NO_SUMMARY_RETRIES {
                         tracing::warn!("compaction returned no summary; asking again");
-                        empty_retried = true;
+                        no_summary += 1;
                         continue;
                     }
                     // Never an earlier answer of the history as the summary.
@@ -424,14 +436,17 @@ async fn run_compact_task_inner_impl(
             let history_snapshot = sess.clone_history().await;
             let summary_suffix = if matches!(compaction_metadata.phase(), CompactionPhase::PostTurn)
             {
-                get_last_assistant_message_from_turn(compaction_response.output.iter())
-                    .filter(|summary| !summary.trim().is_empty())
-                    .ok_or_else(|| {
+                crate::compact_chunked::summary_of(&compaction_response.output).ok_or_else(
+                    || {
                         CodexErr::Stream(
                             "Post-turn compaction completed without an assistant summary"
                                 .to_string(),
                         )
-                    })?
+                    },
+                )?
+            } else if cache_shaped {
+                // The reply's own summary (checked above), never an older answer.
+                crate::compact_chunked::summary_of(&compaction_response.output).unwrap_or_default()
             } else {
                 get_last_assistant_message_from_turn(history_snapshot.raw_items())
                     .unwrap_or_default()
@@ -1101,8 +1116,7 @@ async fn drain_to_completed(
                 // summary), and recorded only with one: a reply that only
                 // called a tool is asked again, and its call must not stay in
                 // the history without an output.
-                let has_summary = get_last_assistant_message_from_turn(output.iter())
-                    .is_some_and(|summary| !summary.trim().is_empty());
+                let has_summary = crate::compact_chunked::summary_of(&output).is_some();
                 if !matches!(phase, CompactionPhase::PostTurn) && has_summary {
                     for item in output.iter().cloned() {
                         sess.record_annotated_conversation_items(

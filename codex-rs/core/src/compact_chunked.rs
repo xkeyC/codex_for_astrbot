@@ -185,6 +185,16 @@ impl RequestShape {
         }
     }
 
+    /// The last resort for a model that keeps calling a tool instead of
+    /// summarizing: no tools (the request is then processed afresh).
+    pub(crate) fn without_tools(&self) -> Self {
+        Self {
+            tools: Arc::default(),
+            parallel_tool_calls: false,
+            max_output_tokens: self.max_output_tokens,
+        }
+    }
+
     fn tokens(&self) -> i64 {
         serde_json::to_string(&*self.tools)
             .map(|json| i64::try_from(json.len()).unwrap_or(i64::MAX) / BYTES_PER_TOKEN)
@@ -201,6 +211,22 @@ pub(crate) fn max_output_tokens(step_context: &StepContext) -> Option<u64> {
         .compact_max_output_tokens?
         .resolve(step_context.settings.model_info.resolved_context_window())
 }
+
+/// The summary in a compaction reply: its last assistant text, unless the
+/// reply also called a tool (then the text is a preamble, not a summary).
+pub(crate) fn summary_of(output: &[ResponseItem]) -> Option<String> {
+    if output
+        .iter()
+        .any(|item| call_link(item).is_some_and(|(_, is_output)| !is_output))
+    {
+        return None;
+    }
+    get_last_assistant_message_from_turn(output.iter()).filter(|s| !s.trim().is_empty())
+}
+
+/// How many replies without a summary are asked again before giving up: the
+/// same request once (its prefix is cached), then once without tools.
+pub(crate) const NO_SUMMARY_RETRIES: usize = 2;
 
 fn tokens(item: &ResponseItem) -> i64 {
     estimate_item_token_count(item).max(1)
@@ -247,21 +273,38 @@ fn call_link(item: &ResponseItem) -> Option<(String, bool)> {
 /// is one.
 fn clean_cuts(items: &[ResponseItem], start: usize, end: usize) -> Vec<usize> {
     let links: Vec<Option<(String, bool)>> = items.iter().map(call_link).collect();
-    let mut last_output: std::collections::HashMap<&str, usize> = Default::default();
+    // Each output belongs to the latest call before it with its id (an id
+    // may be reused by a later call); the call is open until its last one.
+    let mut latest_call: std::collections::HashMap<&str, usize> = Default::default();
+    let mut owner: Vec<Option<usize>> = vec![None; items.len()];
+    let mut last_output: std::collections::HashMap<usize, usize> = Default::default();
     for (i, link) in links.iter().enumerate() {
-        if let Some((id, true)) = link {
-            last_output.insert(id.as_str(), i);
+        match link {
+            Some((id, false)) => {
+                latest_call.insert(id.as_str(), i);
+            }
+            Some((id, true)) => {
+                if let Some(&call) = latest_call.get(id.as_str()) {
+                    owner[i] = Some(call);
+                    last_output.insert(call, i);
+                }
+            }
+            None => {}
         }
     }
-    let mut open: HashSet<&str> = HashSet::new();
+    let mut open: HashSet<usize> = HashSet::new();
     let mut cuts = vec![start];
     for (i, link) in links.iter().enumerate().take(end).skip(start) {
         match link {
-            Some((id, false)) if last_output.get(id.as_str()).is_some_and(|last| *last > i) => {
-                open.insert(id.as_str());
+            Some((_, false)) if last_output.get(&i).is_some_and(|last| *last > i) => {
+                open.insert(i);
             }
-            Some((id, true)) if last_output.get(id.as_str()) == Some(&i) => {
-                open.remove(id.as_str());
+            Some((_, true)) => {
+                if let Some(call) = owner[i]
+                    && last_output.get(&call) == Some(&i)
+                {
+                    open.remove(&call);
+                }
             }
             _ => {}
         }
@@ -486,7 +529,7 @@ pub(crate) async fn compact_in_parts(
         }
         let carried = summary.as_deref().map(part_summary_item);
         let mut budget = request_budget - carried.as_ref().map_or(0, |item| scaled(tokens(item)));
-        let mut empty_retried = false;
+        let mut no_summary = 0usize;
         let (end, text) = loop {
             if budget < MIN_PIECE_TOKENS {
                 return Err(too_long("a history piece does not fit the model's window"));
@@ -512,11 +555,17 @@ pub(crate) async fn compact_in_parts(
             part_history.replace_annotated(input);
             let prompt_input =
                 crate::compact::compaction_prompt_input(sess, step_context, &part_history).await;
+            let last_resort;
             let prompt = crate::compact::compaction_prompt(
                 step_context,
                 prompt_input,
                 fallback_instructions,
-                shape,
+                if no_summary >= NO_SUMMARY_RETRIES {
+                    last_resort = shape.without_tools();
+                    &last_resort
+                } else {
+                    shape
+                },
             );
             match drain_summary_only(
                 request,
@@ -528,22 +577,18 @@ pub(crate) async fn compact_in_parts(
             )
             .await
             {
-                Ok(output) => {
-                    match get_last_assistant_message_from_turn(output.iter())
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        Some(text) => break (end, text),
-                        None if !empty_retried => {
-                            warn!("a compaction part returned no summary; asking again");
-                            empty_retried = true;
-                        }
-                        None => {
-                            return Err(CodexErr::Stream(
-                                "a compaction part returned no summary".to_owned(),
-                            ));
-                        }
+                Ok(output) => match summary_of(&output) {
+                    Some(text) => break (end, text),
+                    None if no_summary < NO_SUMMARY_RETRIES => {
+                        warn!("a compaction part returned no summary; asking again");
+                        no_summary += 1;
                     }
-                }
+                    None => {
+                        return Err(CodexErr::Stream(
+                            "a compaction part returned no summary".to_owned(),
+                        ));
+                    }
+                },
                 Err(e) if matches!(e.details(), CodexErrorDetails::ContextWindowExceeded) => {
                     budget /= 2;
                     warn!(budget, "a history piece overflowed the window; halving it");
