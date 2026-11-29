@@ -241,20 +241,29 @@ fn call_link(item: &ResponseItem) -> Option<(String, bool)> {
 }
 
 /// The cuts in `start..=end` that leave no tool call of `items[start..cut]`
-/// without its output (an output always follows its call). `start` itself is
-/// one.
+/// waiting for an output after the cut. A call is open from itself to its
+/// last output (code mode's `notify()` gives one call several); a call with
+/// no output at all (left by an interrupted run) never opens. `start` itself
+/// is one.
 fn clean_cuts(items: &[ResponseItem], start: usize, end: usize) -> Vec<usize> {
-    let mut open: HashSet<String> = HashSet::new();
+    let links: Vec<Option<(String, bool)>> = items.iter().map(call_link).collect();
+    let mut last_output: std::collections::HashMap<&str, usize> = Default::default();
+    for (i, link) in links.iter().enumerate() {
+        if let Some((id, true)) = link {
+            last_output.insert(id.as_str(), i);
+        }
+    }
+    let mut open: HashSet<&str> = HashSet::new();
     let mut cuts = vec![start];
-    for (i, item) in items.iter().enumerate().take(end).skip(start) {
-        match call_link(item) {
-            Some((id, false)) => {
-                open.insert(id);
+    for (i, link) in links.iter().enumerate().take(end).skip(start) {
+        match link {
+            Some((id, false)) if last_output.get(id.as_str()).is_some_and(|last| *last > i) => {
+                open.insert(id.as_str());
             }
-            Some((id, true)) => {
-                open.remove(&id);
+            Some((id, true)) if last_output.get(id.as_str()) == Some(&i) => {
+                open.remove(id.as_str());
             }
-            None => {}
+            _ => {}
         }
         if open.is_empty() {
             cuts.push(i + 1);
@@ -398,6 +407,9 @@ pub(crate) struct PartsRequest<'a> {
     pub(crate) compact_prompt: &'a str,
     /// The usable window of the compacting model.
     pub(crate) window: i64,
+    /// The usable window of the model that continues after compaction (a
+    /// smaller one after a model switch): the kept part is sized for it.
+    pub(crate) keep_window: i64,
     /// The history's size as best known (the server's count of the last
     /// request plus estimates since).
     pub(crate) history_tokens: i64,
@@ -419,6 +431,7 @@ pub(crate) async fn compact_in_parts(
         shape,
         compact_prompt,
         window,
+        keep_window,
         history_tokens,
     } = parts;
     let envelopes = history.annotated_items().to_vec();
@@ -447,7 +460,12 @@ pub(crate) async fn compact_in_parts(
     let instruction = scaled(tokens(&part_instruction(compact_prompt, true)));
     let request_budget = window - output_room(window) - overhead - lead - instruction;
 
-    let kept_from = kept_start(&items, &t, start, window * KEEP_PERCENT / 100);
+    let kept_from = kept_start(
+        &items,
+        &t,
+        start,
+        window.min(keep_window) * KEEP_PERCENT / 100,
+    );
     info!(
         history_tokens,
         window,

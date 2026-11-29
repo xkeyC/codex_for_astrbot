@@ -221,3 +221,45 @@ fn part_summaries_count_as_compaction_summaries() {
     assert!(is_summary_message(text));
     assert!(text.contains(PART_SUMMARY_HEADER));
 }
+
+#[test]
+fn a_call_left_without_output_does_not_block_later_cuts() {
+    // An interrupted run left c0 without an output.
+    let items = [
+        user("q0"),
+        call("c0"),
+        assistant("a0"),
+        user("q1"),
+        assistant("a1"),
+        user("q2"),
+        assistant("a2"),
+    ];
+    let tokens = t(&items);
+    let last_turn: i64 = tokens[5..].iter().sum();
+    assert_eq!(kept_start(&items, &tokens, 0, last_turn), 5);
+    assert_eq!(
+        piece_end(&items, &tokens, 0, 5, tokens[..3].iter().sum()),
+        3
+    );
+}
+
+#[test]
+fn no_cut_falls_between_the_outputs_of_one_call() {
+    // Code mode's notify(): one call, two outputs.
+    let items = [
+        user("q1"),
+        call("c1"),
+        output("c1", "first"),
+        assistant("between"),
+        output("c1", "second"),
+        assistant("a1"),
+        user("q2"),
+    ];
+    let tokens = t(&items);
+    for budget in [1, 5, 10, 20, 1_000] {
+        let cut = kept_start(&items, &tokens, 0, budget);
+        assert!(!(2..=4).contains(&cut), "budget {budget}: cut {cut}");
+        let end = piece_end(&items, &tokens, 0, items.len(), budget);
+        assert!(!(2..=4).contains(&end), "budget {budget}: end {end}");
+    }
+}

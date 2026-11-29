@@ -366,10 +366,16 @@ async fn run_compact_task_inner_impl(
                 // summarizing; the same request again hits the cache.
                 let summarized = get_last_assistant_message_from_turn(response.output.iter())
                     .is_some_and(|summary| !summary.trim().is_empty());
-                if cache_shaped && !summarized && !empty_retried {
-                    tracing::warn!("compaction returned no summary; asking again");
-                    empty_retried = true;
-                    continue;
+                if cache_shaped && !summarized {
+                    if !empty_retried {
+                        tracing::warn!("compaction returned no summary; asking again");
+                        empty_retried = true;
+                        continue;
+                    }
+                    // Never an earlier answer of the history as the summary.
+                    return Err(CodexErr::Stream(
+                        "compaction completed without a summary".to_string(),
+                    ));
                 }
                 break Some(response);
             }
@@ -461,6 +467,13 @@ async fn run_compact_task_inner_impl(
                     shape: &shape,
                     compact_prompt: &compact_prompt,
                     window: window.unwrap_or_default(),
+                    keep_window: replacement_step_context
+                        .settings
+                        .model_info
+                        .usable_context_window()
+                        .filter(|w| *w > 0)
+                        .or(window)
+                        .unwrap_or_default(),
                     history_tokens,
                 },
             )
@@ -479,6 +492,12 @@ async fn run_compact_task_inner_impl(
             // The summary, then the newest part as it was: not compacted again.
             let mut new_history = vec![summary_item];
             new_history.extend(parts.kept);
+            // Anything the session recorded while the parts were summarized.
+            let recorded = sess.clone_history().await;
+            let before = history_before_prompt.annotated_items().len();
+            if let Some(since) = recorded.annotated_items().get(before..) {
+                new_history.extend_from_slice(since);
+            }
             (parts.summary, new_history, None)
         }
     };
@@ -1078,8 +1097,13 @@ async fn drain_to_completed(
                 usage_metadata,
                 ..
             }) => {
-                if !matches!(phase, CompactionPhase::PostTurn) {
-                    // AstrBot: the output is also returned (whether it has a summary).
+                // AstrBot: the output is also returned (whether it has a
+                // summary), and recorded only with one: a reply that only
+                // called a tool is asked again, and its call must not stay in
+                // the history without an output.
+                let has_summary = get_last_assistant_message_from_turn(output.iter())
+                    .is_some_and(|summary| !summary.trim().is_empty());
+                if !matches!(phase, CompactionPhase::PostTurn) && has_summary {
                     for item in output.iter().cloned() {
                         sess.record_annotated_conversation_items(
                             turn_context,

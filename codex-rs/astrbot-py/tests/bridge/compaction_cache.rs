@@ -36,6 +36,8 @@ const COMPACTION_MARK: &str = "CONTEXT CHECKPOINT COMPACTION";
 struct Chat {
     prompt_tokens: Vec<i64>,
     served: Arc<Mutex<(usize, usize)>>,
+    /// The first this many compaction requests get a tool call, not a summary.
+    tool_call_compactions: usize,
 }
 
 fn is_compaction(body: &Value) -> bool {
@@ -71,6 +73,29 @@ impl Respond for Chat {
             }
         };
         let id = format!("chatcmpl-{text}");
+        let calls_tool = text.starts_with("SUMMARY-")
+            && text["SUMMARY-".len()..].parse::<usize>().unwrap_or(0) <= self.tool_call_compactions;
+        if calls_tool {
+            let name = body["tools"][0]["function"]["name"]
+                .as_str()
+                .unwrap_or("tool");
+            let chunks = [
+                json!({"id": id, "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [
+                    {"index": 0, "id": format!("call-{text}"), "type": "function",
+                     "function": {"name": name, "arguments": "{}"}}]}}]}),
+                json!({"id": id, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+                json!({"id": id, "choices": [], "usage": {"prompt_tokens": tokens, "completion_tokens": 9,
+                       "total_tokens": tokens + 9}}),
+            ];
+            let mut sse: String = chunks
+                .iter()
+                .map(|chunk| format!("data: {chunk}\n\n"))
+                .collect();
+            sse.push_str("data: [DONE]\n\n");
+            return ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_raw(sse, "text/event-stream");
+        }
         let chunks = [
             json!({"id": id, "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "Thinking."}}]}),
             json!({"id": id, "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]}),
@@ -147,11 +172,20 @@ fn mount(
     server: &wiremock::MockServer,
     prompt_tokens: Vec<i64>,
 ) -> impl std::future::Future<Output = ()> + '_ {
+    mount_with(server, prompt_tokens, 0)
+}
+
+fn mount_with(
+    server: &wiremock::MockServer,
+    prompt_tokens: Vec<i64>,
+    tool_call_compactions: usize,
+) -> impl std::future::Future<Output = ()> + '_ {
     Mock::given(method("POST"))
         .and(path_regex(".*/chat/completions$"))
         .respond_with(Chat {
             prompt_tokens,
             served: Arc::new(Mutex::new((0, 0))),
+            tool_call_compactions,
         })
         .mount(server)
 }
@@ -314,3 +348,55 @@ async fn a_history_too_long_for_one_request_is_compacted_in_parts() -> Result<()
     assert_eq!(requests.len(), 4 + parts.len(), "{requests:#?}");
     Ok(())
 }
+
+fn has_tool_call(body: &Value, id: &str) -> bool {
+    serde_json::to_string(messages(body)).is_ok_and(|text| text.contains(id))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_that_calls_a_tool_is_asked_again() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    mount_with(&server, vec![1_500, 400], 1).await;
+    let test = local(100_000, 1_000).build(&server).await?;
+    test.submit_text_turn("first question").await?;
+    test.submit_text_turn("second question").await?;
+
+    let requests = chat_requests(&server).await;
+    let compactions: Vec<&Value> = requests.iter().filter(|r| is_compaction(r)).collect();
+    assert_eq!(compactions.len(), 2, "{requests:#?}");
+    // The same request again (the cache covers it), not one with the call.
+    assert_eq!(compactions[0]["messages"], compactions[1]["messages"]);
+    let last = requests.last().expect("the second turn");
+    assert!(!is_compaction(last));
+    let text = serde_json::to_string(messages(last))?;
+    assert!(text.contains("SUMMARY-2"), "{text}");
+    assert!(!has_tool_call(last, "call-SUMMARY-1"), "{text}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_without_a_summary_fails_without_leaving_its_call() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    mount_with(&server, vec![1_500, 400], usize::MAX).await;
+    let test = local(100_000, 1_000).build(&server).await?;
+    test.submit_text_turn("first question").await?;
+    let _ = test.submit_text_turn("second question").await;
+
+    let requests = chat_requests(&server).await;
+    let compactions = requests.iter().filter(|r| is_compaction(r)).count();
+    assert!(compactions >= 2, "{requests:#?}");
+    // No earlier answer became the summary, and no call was left behind.
+    for request in requests.iter().filter(|r| !is_compaction(r)) {
+        let text = serde_json::to_string(messages(request))?;
+        assert!(!text.contains(SUMMARY_PREFIX_START), "{text}");
+        assert!(!text.contains("call-SUMMARY-"), "{text}");
+    }
+    Ok(())
+}
+
+/// The start of the summary prefix Codex gives a compacted history.
+const SUMMARY_PREFIX_START: &str = "Another language model started to solve this problem";
