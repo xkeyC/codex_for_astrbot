@@ -492,7 +492,16 @@ async fn run_compact_task_inner_impl(
                     history_tokens,
                 },
             )
-            .await?;
+            .await;
+            let parts = match parts {
+                Ok(parts) => parts,
+                Err(e) => {
+                    if matches!(e.details(), CodexErrorDetails::ContextWindowExceeded) {
+                        sess.set_total_tokens_full(turn_context.as_ref()).await;
+                    }
+                    return Err(e);
+                }
+            };
             let summary_text = format!("{SUMMARY_PREFIX}\n{}", parts.summary);
             let mut summary_item = ResponseItemEnvelope::new(ResponseItem::Message {
                 status: None,
@@ -1112,12 +1121,12 @@ async fn drain_to_completed(
                 usage_metadata,
                 ..
             }) => {
-                // AstrBot: the output is also returned (whether it has a
-                // summary), and recorded only with one: a reply that only
-                // called a tool is asked again, and its call must not stay in
-                // the history without an output.
-                let has_summary = crate::compact_chunked::summary_of(&output).is_some();
-                if !matches!(phase, CompactionPhase::PostTurn) && has_summary {
+                // AstrBot: the output is also returned, and not recorded when
+                // it called a tool: such a reply is asked again, and its call
+                // must not stay in the history without an output.
+                if !matches!(phase, CompactionPhase::PostTurn)
+                    && !crate::compact_chunked::calls_a_tool(&output)
+                {
                     for item in output.iter().cloned() {
                         sess.record_annotated_conversation_items(
                             turn_context,

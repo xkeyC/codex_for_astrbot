@@ -2235,9 +2235,15 @@ impl ResponsesHttpExecutor<'_> {
                 // provider's extra body.
                 (Some(chat), Some(max_tokens)) => {
                     let mut chat = chat.clone();
-                    chat.extra_body
-                        .insert("max_tokens".to_string(), max_tokens.into());
-                    chat.remove.retain(|field| field != "max_tokens");
+                    // The provider's own name for the limit, when its extra
+                    // body sets one.
+                    let field = if chat.extra_body.contains_key("max_completion_tokens") {
+                        "max_completion_tokens"
+                    } else {
+                        "max_tokens"
+                    };
+                    chat.extra_body.insert(field.to_string(), max_tokens.into());
+                    chat.remove.retain(|removed| removed != field);
                     sized_chat = chat;
                     Some(&sized_chat)
                 }

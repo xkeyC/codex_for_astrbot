@@ -295,3 +295,25 @@ fn a_reply_that_calls_a_tool_has_no_summary() {
     assert_eq!(summary_of(&[call("c1")]), None);
     assert_eq!(summary_of(&[assistant("  ")]), None);
 }
+
+fn reasoning() -> ResponseItem {
+    item(
+        json!({"type": "reasoning", "summary": [], "content": [{"type": "reasoning_text", "text": "think"}]}),
+    )
+}
+
+#[test]
+fn no_cut_falls_after_a_steps_reasoning() {
+    let items = [
+        user("q1"),
+        reasoning(),
+        call("c1"),
+        output("c1", "done"),
+        reasoning(),
+        assistant("a1"),
+    ];
+    let cuts = clean_cuts(&items, 0, items.len());
+    assert!(!cuts.contains(&2), "{cuts:?}");
+    assert!(!cuts.contains(&5), "{cuts:?}");
+    assert!(cuts.contains(&4), "{cuts:?}");
+}

@@ -224,6 +224,13 @@ pub(crate) fn summary_of(output: &[ResponseItem]) -> Option<String> {
     get_last_assistant_message_from_turn(output.iter()).filter(|s| !s.trim().is_empty())
 }
 
+/// Whether a reply called a tool.
+pub(crate) fn calls_a_tool(output: &[ResponseItem]) -> bool {
+    output
+        .iter()
+        .any(|item| call_link(item).is_some_and(|(_, is_output)| !is_output))
+}
+
 /// How many replies without a summary are asked again before giving up: the
 /// same request once (its prefix is cached), then once without tools.
 pub(crate) const NO_SUMMARY_RETRIES: usize = 2;
@@ -308,7 +315,9 @@ fn clean_cuts(items: &[ResponseItem], start: usize, end: usize) -> Vec<usize> {
             }
             _ => {}
         }
-        if open.is_empty() {
+        // Never between a step's reasoning and what it produced: the step
+        // would go on without its reasoning.
+        if open.is_empty() && !matches!(items[i], ResponseItem::Reasoning { .. }) {
             cuts.push(i + 1);
         }
     }
@@ -519,6 +528,7 @@ pub(crate) async fn compact_in_parts(
         "compacting a history too long for one request in parts"
     );
 
+    let max_retries = step_context.turn.provider.info().stream_max_retries();
     let mut summary: Option<String> = None;
     let mut at = start;
     let mut pieces = 0usize;
@@ -530,6 +540,7 @@ pub(crate) async fn compact_in_parts(
         let carried = summary.as_deref().map(part_summary_item);
         let mut budget = request_budget - carried.as_ref().map_or(0, |item| scaled(tokens(item)));
         let mut no_summary = 0usize;
+        let mut stream_retries = 0;
         let (end, text) = loop {
             if budget < MIN_PIECE_TOKENS {
                 return Err(too_long("a history piece does not fit the model's window"));
@@ -592,6 +603,14 @@ pub(crate) async fn compact_in_parts(
                 Err(e) if matches!(e.details(), CodexErrorDetails::ContextWindowExceeded) => {
                     budget /= 2;
                     warn!(budget, "a history piece overflowed the window; halving it");
+                }
+                Err(e) if stream_retries < max_retries => {
+                    stream_retries += 1;
+                    let Some(delay) = e.retry_delay(stream_retries) else {
+                        return Err(e);
+                    };
+                    warn!(stream_retries, "a compaction part failed ({e}); retrying");
+                    tokio::time::sleep(delay).await;
                 }
                 Err(e) => return Err(e),
             }
