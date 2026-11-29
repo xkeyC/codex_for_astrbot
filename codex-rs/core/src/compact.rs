@@ -370,6 +370,7 @@ async fn run_compact_task_inner_impl(
             &responses_metadata,
             &Arc::new(prompt),
             compaction_metadata.phase(),
+            cache_shaped,
         )
         .await;
 
@@ -1056,6 +1057,7 @@ struct CompactionResponse {
     output: Vec<ResponseItem>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drain_to_completed(
     request: &mut crate::hook_runtime::sampling::SamplingRequest,
     sess: &Arc<Session>,
@@ -1064,6 +1066,7 @@ async fn drain_to_completed(
     responses_metadata: &CodexResponsesMetadata,
     prompt: &Arc<Prompt>,
     phase: CompactionPhase,
+    cache_shaped: bool,
 ) -> CodexResult<CompactionResponse> {
     let turn_context = step_context.turn.as_ref();
     let mut includes_reasoning = turn_context.model_info().use_responses_lite;
@@ -1121,12 +1124,17 @@ async fn drain_to_completed(
                 usage_metadata,
                 ..
             }) => {
-                // AstrBot: the output is also returned, and not recorded when
-                // it called a tool: such a reply is asked again, and its call
-                // must not stay in the history without an output.
-                if !matches!(phase, CompactionPhase::PostTurn)
-                    && !crate::compact_chunked::calls_a_tool(&output)
-                {
+                // AstrBot: the output is also returned. A reply that called a
+                // tool is never recorded (its call would stay without an
+                // output); one shaped for the cache only with its summary (a
+                // reply without one is asked again, and must not stay in the
+                // history should compaction fail). Upstream's records the rest.
+                let record = if cache_shaped {
+                    crate::compact_chunked::summary_of(&output).is_some()
+                } else {
+                    !crate::compact_chunked::calls_a_tool(&output)
+                };
+                if !matches!(phase, CompactionPhase::PostTurn) && record {
                     for item in output.iter().cloned() {
                         sess.record_annotated_conversation_items(
                             turn_context,

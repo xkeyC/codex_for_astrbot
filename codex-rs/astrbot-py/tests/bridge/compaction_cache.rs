@@ -38,6 +38,8 @@ struct Chat {
     served: Arc<Mutex<(usize, usize)>>,
     /// The first this many compaction requests get a tool call, not a summary.
     tool_call_compactions: usize,
+    /// Compaction requests get only reasoning and blank text.
+    blank_compactions: bool,
 }
 
 fn is_compaction(body: &Value) -> bool {
@@ -73,6 +75,11 @@ impl Respond for Chat {
             }
         };
         let id = format!("chatcmpl-{text}");
+        let text = if self.blank_compactions && text.starts_with("SUMMARY-") {
+            "\n\n".to_string()
+        } else {
+            text
+        };
         let calls_tool = text.starts_with("SUMMARY-")
             && text["SUMMARY-".len()..].parse::<usize>().unwrap_or(0) <= self.tool_call_compactions;
         if calls_tool {
@@ -187,6 +194,7 @@ fn mount_with(
             prompt_tokens,
             served: Arc::new(Mutex::new((0, 0))),
             tool_call_compactions,
+            blank_compactions: false,
         })
         .mount(server)
 }
@@ -411,3 +419,39 @@ async fn a_compaction_without_a_summary_fails_without_leaving_its_call() -> Resu
 
 /// The start of the summary prefix Codex gives a compacted history.
 const SUMMARY_PREFIX_START: &str = "Another language model started to solve this problem";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blank_compaction_replies_stay_out_of_the_history() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    Mock::given(method("POST"))
+        .and(path_regex(".*/chat/completions$"))
+        .respond_with(Chat {
+            prompt_tokens: vec![1_500, 400],
+            served: Arc::new(Mutex::new((0, 0))),
+            tool_call_compactions: 0,
+            blank_compactions: true,
+        })
+        .mount(&server)
+        .await;
+    let test = local(100_000, 1_000).build(&server).await?;
+    test.submit_text_turn("first question").await?;
+    let _ = test.submit_text_turn("second question").await;
+    let _ = test.submit_text_turn("third question").await;
+
+    let requests = chat_requests(&server).await;
+    assert!(requests.iter().filter(|r| is_compaction(r)).count() >= 3);
+    // The failed compaction left nothing behind: one assistant message per
+    // answered turn, none blank.
+    for request in requests.iter().filter(|r| !is_compaction(r)) {
+        for message in messages(request)
+            .iter()
+            .filter(|m| m["role"] == "assistant")
+        {
+            let content = message["content"].as_str().unwrap_or_default();
+            assert!(!content.trim().is_empty(), "{message}");
+        }
+    }
+    Ok(())
+}

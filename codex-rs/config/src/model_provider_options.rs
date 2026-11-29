@@ -76,7 +76,8 @@ pub struct ModelProviderOptions {
     /// or not `open_model` is set.
     #[serde(default)]
     pub open_model_switch_notice: Option<String>,
-    /// Chat wire: the `max_tokens` of compaction requests, a token count or
+    /// Chat wire: the `max_tokens` (`max_completion_tokens` when the extra
+    /// body sets that) of compaction requests, a token count or
     /// `"max"` (the model's context window; a server that clamps to the room
     /// left after the prompt then gives the summary all of it). Unset leaves
     /// the field out (the server's default). Ordinary requests are unchanged.
