@@ -55,7 +55,7 @@ pub(crate) struct DeleteMemoryTool<B> {
     pub(crate) metrics_client: Option<MetricsClient>,
 }
 
-impl<'call, B> ToolExecutor<ToolCall<'call>> for DeleteMemoryTool<B>
+impl<B> ToolExecutor for DeleteMemoryTool<B>
 where
     B: MemoriesBackend,
 {
@@ -72,10 +72,7 @@ where
         memory_function_tool::<DeleteArgs, DeleteMemoryResponse>(DELETE_TOOL_NAME, &description)
     }
 
-    fn handle<'a>(&'a self, call: ToolCall<'call>) -> codex_extension_api::ToolExecutorFuture<'a>
-    where
-        'call: 'a,
-    {
+    fn handle<'a>(&'a self, call: ToolCall<'a>) -> codex_extension_api::ToolExecutorFuture<'a> {
         Box::pin(self.handle_call(call))
     }
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use codex_code_mode_protocol::CodeLanguage;
+use codex_code_mode_protocol::CodeModeToolResult;
 use codex_code_mode_protocol::NotificationFuture;
 use codex_code_mode_protocol::ToolInvocationFuture;
 use codex_protocol::ToolName;
@@ -45,7 +46,7 @@ impl CodeModeSessionDelegate for RecordingDelegate {
         invocation: CodeModeNestedToolCall,
         _cancellation_token: CancellationToken,
     ) -> ToolInvocationFuture<'a> {
-        let result = json!({ "echo": &invocation.input });
+        let result = CodeModeToolResult::Json(json!({ "echo": &invocation.input }));
         self.calls.lock().unwrap().push(invocation);
         Box::pin(async move { Ok(result) })
     }
@@ -66,6 +67,7 @@ impl CodeModeSessionDelegate for RecordingDelegate {
 fn count_tool() -> ToolDefinition {
     ToolDefinition {
         name: "count".to_string(),
+        signature: None,
         tool_name: ToolName::plain("count"),
         description: "Counts.".to_string(),
         kind: CodeModeToolKind::Function,

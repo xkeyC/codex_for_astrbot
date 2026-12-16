@@ -22,7 +22,7 @@ use crate::WRITE_TOOL_NAME;
 use crate::maintenance::MaintenanceBackend;
 use crate::tools::maintenance_tools;
 
-type MemoryTool = Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>;
+type MemoryTool = Arc<dyn ToolExecutor>;
 
 fn tool_name(name: &str) -> ToolName {
     ToolName::namespaced(MEMORY_TOOLS_NAMESPACE, name)

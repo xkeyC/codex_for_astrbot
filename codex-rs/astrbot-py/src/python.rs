@@ -14,7 +14,6 @@ use super::engine::ReviewRequest;
 use super::engine::ThreadParams;
 use super::engine::TurnRequest;
 use super::realtime::RealtimeStartRequest;
-use super::realtime::list_voices;
 use super::realtime::parse_text_role;
 
 /// Codex worker threads run deep async stacks; match the CLI's 16 MiB.
@@ -268,7 +267,7 @@ impl Runtime {
 
     /// Start a realtime (voice) conversation on the thread. `request_json`:
     /// `{"transport": {"type": "webrtc", "sdp"} | {"type": "websocket"} |
-    /// {"type": "existing_call", "call_id"}, "output_modality", "voice",
+    /// {"type": "existing_call", "call_id"}, "output_modality",
     /// "version", "prompt", "client_managed_handoffs", ...}`. The WebRTC
     /// answer arrives as a `realtime_conversation_sdp` event; a failed start
     /// as a `realtime_conversation_realtime` event with an `Error` payload.
@@ -358,14 +357,6 @@ impl Runtime {
                 .map_err(runtime_err)?;
             Ok(())
         })
-    }
-
-    /// `{"v1": [voice], "v2": [voice], "defaultV1", "defaultV2"}` as JSON
-    /// (camelCase keys). Realtime v1 and v3 take the `v1` voices.
-    #[staticmethod]
-    fn realtime_list_voices() -> PyResult<String> {
-        serde_json::to_string(&list_voices())
-            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }
 
     fn interrupt<'py>(&self, py: Python<'py>, thread_id: String) -> PyResult<Bound<'py, PyAny>> {

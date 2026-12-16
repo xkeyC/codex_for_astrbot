@@ -42,6 +42,7 @@ fn namespace(name: &str, description: &str, tools: &[(&str, &str, bool)]) -> Dyn
                     description: (*description).to_string(),
                     input_schema: json!({"type": "object", "properties": {}}),
                     defer_loading: *deferred,
+                    output_schema: None,
                 })
             })
             .collect(),

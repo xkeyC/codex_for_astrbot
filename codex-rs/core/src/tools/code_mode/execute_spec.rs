@@ -21,12 +21,14 @@ pub(crate) fn compact_exec_description(
     description: &str,
     default_exec_yield_time_ms: u64,
     image_detail_visibility: ImageDetailVisibility,
+    catalog_format: codex_code_mode::ToolCatalogFormat,
+    composition: codex_code_mode::SchemaComposition,
     messages: Option<&CodeModeToolMessages>,
 ) -> String {
     // The generic section alone: no tools, no shared types, and the
     // deferred-tool guidance (an empty override omits it) left in `rest`.
     let messages = CodeModeToolMessages {
-        deferred_nested_tools_guidance: Some(String::new()),
+        deferred_nested_tools_guidance: Some(String::new().into()),
         ..messages.cloned().unwrap_or_default()
     };
     let (template, _) = codex_code_mode::build_exec_tool_description_and_definitions(
@@ -38,6 +40,8 @@ pub(crate) fn compact_exec_description(
         image_detail_visibility,
         DeferredToolDiscovery::Catalog,
         /*incremental_exec_enabled*/ false,
+        catalog_format,
+        composition,
         Some(&messages),
     );
     if template.is_empty() {
@@ -185,6 +189,7 @@ mod compact_description_tests {
             tool_name: codex_tools::ToolName::plain("astrbot__x"),
             description: "x".to_string(),
             kind: codex_code_mode::CodeModeToolKind::Function,
+            signature: None,
             input_schema: None,
             input_schema_max_bytes: None,
             output_schema: None,
@@ -204,12 +209,16 @@ mod compact_description_tests {
                 visibility,
                 discovery,
                 /*incremental_exec_enabled*/ false,
+                codex_code_mode::ToolCatalogFormat::Legacy,
+                codex_code_mode::SchemaComposition::Legacy,
                 /*messages*/ None,
             );
             let compact = compact_exec_description(
                 &full,
                 codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS,
                 visibility,
+                codex_code_mode::ToolCatalogFormat::Legacy,
+                codex_code_mode::SchemaComposition::Legacy,
                 /*messages*/ None,
             );
             assert!(compact.starts_with(COMPACT_EXEC_DESCRIPTION));

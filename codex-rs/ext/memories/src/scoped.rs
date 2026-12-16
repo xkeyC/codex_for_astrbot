@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use codex_config::memory_scopes::memory_scope_root;
 use codex_core::config::Config;
-use codex_extension_api::ToolCall;
 use codex_extension_api::ToolExecutor;
 use codex_otel::MetricsClient;
 use codex_protocol::MemoryVersion;
@@ -43,7 +42,7 @@ use crate::prompts::build_memory_tool_developer_instructions;
 use crate::prompts::read_memory_summary;
 use crate::tools;
 
-type MemoryTool = Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>;
+type MemoryTool = Arc<dyn ToolExecutor>;
 
 const GLOBAL_PREFIX: &str = "global";
 const LOCAL_PREFIX: &str = "local";

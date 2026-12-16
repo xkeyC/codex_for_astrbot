@@ -139,6 +139,7 @@ impl<T: HttpTransport> ChatClient<T> {
             extra_headers,
             compression,
             turn_state: _,
+            tool_results: _,
         } = options;
         let (body, tools) = chat_request(&request, chat);
         let body = EncodedJsonBody::encode(&body)
@@ -1290,6 +1291,7 @@ impl ChatStream {
                 usage_metadata: None,
                 reasoning_removals: None,
                 end_turn: None,
+                engine_timing: None,
             }))
             .await;
     }

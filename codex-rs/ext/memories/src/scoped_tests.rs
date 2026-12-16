@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use codex_extension_api::ConversationHistory;
 use codex_extension_api::NoopTurnItemEmitter;
+use codex_extension_api::ToolCall;
 use codex_extension_api::ToolCallSource;
 use codex_extension_api::ToolName;
 use codex_extension_api::ToolPayload;
@@ -315,7 +316,7 @@ async fn unscoped_threads_without_global_permission_get_no_ad_hoc_tool() {
 }
 
 async fn call_ad_hoc(
-    tools: &[Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>],
+    tools: &[Arc<dyn ToolExecutor>],
     arguments: serde_json::Value,
 ) -> Result<(), codex_extension_api::FunctionCallError> {
     let name = ToolName::namespaced(MEMORY_TOOLS_NAMESPACE, ADD_AD_HOC_NOTE_TOOL_NAME);

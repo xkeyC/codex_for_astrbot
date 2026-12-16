@@ -26,6 +26,7 @@ fn tool(name: &str) -> DynamicToolSpec {
             "additionalProperties": false,
         }),
         defer_loading: false,
+        output_schema: None,
     })
 }
 

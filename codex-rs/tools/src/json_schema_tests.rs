@@ -135,10 +135,7 @@ fn parse_tool_input_schema_preserves_integer_and_defaults_array_items() {
                 ),
                 (
                     "tags".to_string(),
-                    JsonSchema::array(
-                        JsonSchema::default(),
-                        /*description*/ None,
-                    )
+                    JsonSchema::array(JsonSchema::default(), /*description*/ None,)
                 ),
             ]),
             /*required*/ None,
@@ -377,10 +374,7 @@ fn parse_tool_input_schema_infers_array_from_prefix_items() {
 
     assert_eq!(
         schema,
-        JsonSchema::array(
-            JsonSchema::default(),
-            /*description*/ None,
-        )
+        JsonSchema::array(JsonSchema::default(), /*description*/ None,)
     );
 }
 
@@ -929,7 +923,7 @@ fn parse_large_tool_input_schema_compacts_descriptions_only_on_default_path() {
         "description": "x".repeat(5_500),
         "properties": {
             "metadata": {
-                "$ref": "#/$defs/metadata"
+                "$ref": "#/$defs/metadata", "encrypted": true
             }
         },
         "$defs": {
@@ -947,7 +941,7 @@ fn parse_large_tool_input_schema_compacts_descriptions_only_on_default_path() {
             "type": "object",
             "properties": {
                 "metadata": {
-                    "$ref": "#/$defs/metadata"
+                    "$ref": "#/$defs/metadata", "encrypted": true
                 }
             },
             "$defs": {
@@ -966,7 +960,7 @@ fn parse_large_tool_input_schema_compacts_descriptions_only_on_default_path() {
             "description": "x".repeat(5_500),
             "properties": {
                 "metadata": {
-                    "$ref": "#/$defs/metadata"
+                    "$ref": "#/$defs/metadata", "encrypted": true
                 }
             },
             "$defs": {
@@ -977,11 +971,13 @@ fn parse_large_tool_input_schema_compacts_descriptions_only_on_default_path() {
             }
         })
     );
+    // Dropping the reference must not silently remove encryption from this argument.
+    assert!(super::parse_external_tool_input_schema(&input_schema, Some(100)).is_err());
 }
 
 #[test]
 fn parse_large_tool_input_schema_ignores_dropped_metadata_for_budget() {
-    let schema = parse_tool_input_schema(&serde_json::json!({
+    let input = serde_json::json!({
         "type": "object",
         "properties": {
             "event": {
@@ -992,6 +988,7 @@ fn parse_large_tool_input_schema_ignores_dropped_metadata_for_budget() {
                         "type": "object",
                         "examples": [
                             {
+                                "encrypted": true,
                                 "payload": "x".repeat(5_500)
                             }
                         ],
@@ -1005,8 +1002,9 @@ fn parse_large_tool_input_schema_ignores_dropped_metadata_for_budget() {
                 }
             }
         }
-    }))
-    .expect("parse schema");
+    });
+    assert!(!super::has_encrypted_arguments(input.as_object().unwrap()));
+    let schema = parse_tool_input_schema(&input).expect("parse schema");
 
     assert_eq!(
         serde_json::to_value(schema).expect("serialize schema"),

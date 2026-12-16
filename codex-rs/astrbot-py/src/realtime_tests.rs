@@ -28,7 +28,6 @@ fn defaults(transport: Option<ConversationStartTransport>) -> ConversationStartP
         realtime_session_id: None,
         transport,
         version: None,
-        voice: None,
     }
 }
 
@@ -77,7 +76,6 @@ fn full_request_maps_every_field() {
         "realtime_session_id": "rt_1",
         "model": "gpt-realtime-1.5",
         "version": "v1",
-        "voice": "cove",
         "delegation_ack_filler": true,
         "flush_transcript_tail_on_session_end": true,
         "codex_responses_as_items": true,
@@ -117,7 +115,6 @@ fn full_request_maps_every_field() {
         realtime_session_id: Some("rt_1".to_string()),
         transport: Some(ConversationStartTransport::Websocket),
         version: Some(RealtimeConversationVersion::V1),
-        voice: Some(Some(RealtimeVoice::Cove)),
     };
     assert_eq!(params(request), expected);
 }

@@ -26,6 +26,7 @@ fn deferred_namespace(tools: &[&str]) -> DynamicToolSpec {
                     description: format!("The {name} tool. Details follow."),
                     input_schema: serde_json::json!({"type": "object", "properties": {}}),
                     defer_loading: true,
+                    output_schema: None,
                 })
             })
             .collect(),
@@ -55,6 +56,8 @@ async fn code_mode_catalog_lists_deferred_tools_then_appends_changes() -> Result
                 .expect("code mode should be enabled");
             config.code_mode.tool_catalog = true;
             config.agents_enabled = false;
+            // As AstrBot runs it (`tools.experimental_request_user_input`).
+            config.experimental_request_user_input_enabled = false;
         })
         .build_with_auto_env(&server)
         .await?;

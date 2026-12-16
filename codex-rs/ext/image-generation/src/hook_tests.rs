@@ -30,6 +30,8 @@ fn tool(hook: Option<SavedImageHook>) -> ImageGenerationTool {
         "thread-1".to_string(),
         hook,
         /*gif_enabled*/ false,
+        codex_tools::ToolExposure::Direct,
+        /*per_environment_context*/ false,
     )
 }
 

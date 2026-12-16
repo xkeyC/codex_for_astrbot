@@ -11,9 +11,9 @@ use std::sync::Arc;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
-use codex_code_mode::ProcessOwnedCodeModeSessionProvider;
 use codex_core::CodexAppsToolsCache;
 use codex_core::CodexThread;
+use codex_core::ProcessOwnedGrpcCodeModeSessionProvider;
 use codex_core::StartThreadOptions;
 use codex_core::ThreadManager;
 use codex_core::ThreadStoreBuilder;
@@ -136,9 +136,10 @@ pub struct TurnRequest {
     pub mode: TurnMode,
     #[serde(default)]
     pub expected_turn_id: Option<String>,
-    /// Standing context, re-sent by core only when a value changes.
+    /// Standing context, re-sent by core only when a value changes. Present
+    /// replaces what the thread keeps (an empty map clears it); absent keeps it.
     #[serde(default)]
-    pub additional_context: BTreeMap<String, ContextEntry>,
+    pub additional_context: Option<BTreeMap<String, ContextEntry>>,
     /// Replace the thread's dynamic tools before this input is submitted. The
     /// replacement stands even if the input is then refused.
     #[serde(default)]
@@ -271,7 +272,7 @@ impl Engine {
         );
         if let Some(host) = options.code_mode_host.clone() {
             thread_manager = thread_manager.with_code_mode_session_provider(Arc::new(
-                ProcessOwnedCodeModeSessionProvider::with_host_program(host),
+                ProcessOwnedGrpcCodeModeSessionProvider::with_host_program(host),
             ));
         }
         Ok(Self {
@@ -413,24 +414,25 @@ impl Engine {
             thread.replace_dynamic_tools(tools).await?;
         }
         let mut turn = TurnInputRequest::user_input(request.input);
-        turn.additional_context = request
-            .additional_context
-            .into_iter()
-            .map(|(key, entry)| {
-                let kind = match entry.kind.as_deref() {
-                    Some("untrusted") => AdditionalContextKind::Untrusted,
-                    _ => AdditionalContextKind::Application,
-                };
-                (
-                    key,
-                    AdditionalContextEntry {
-                        value: entry.value,
-                        kind,
-                        name: None,
-                    },
-                )
-            })
-            .collect();
+        turn.additional_context = request.additional_context.map(|context| {
+            context
+                .into_iter()
+                .map(|(key, entry)| {
+                    let kind = match entry.kind.as_deref() {
+                        Some("untrusted") => AdditionalContextKind::Untrusted,
+                        _ => AdditionalContextKind::Application,
+                    };
+                    (
+                        key,
+                        AdditionalContextEntry {
+                            value: entry.value,
+                            kind,
+                            name: None,
+                        },
+                    )
+                })
+                .collect()
+        });
         turn.scopes = request.scopes;
         turn.thread_settings = ThreadSettingsOverrides {
             model: request.model,
@@ -729,7 +731,7 @@ fn build_extensions(
             max_context_tokens: config.skill_max_context_tokens,
             bundled_skills_enabled: config.bundled_skills_enabled(),
             cloud_skill_enabled: config.cloud_skill_enabled,
-            shadow_selection_enabled: false,
+            catalog_layout: config.skill_catalog_layout,
         }
     });
     builder.build()

@@ -25,7 +25,8 @@ deno_core_icudata = { workspace = true }
 futures = { workspace = true, features = ["executor", "std"] }
 opentelemetry = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+serde_with = { workspace = true, features = ["macros"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["codec", "compat", "rt"] }
 tracing = { workspace = true }
@@ -33,5 +34,6 @@ v8 = { workspace = true, features = ["v8_enable_sandbox"] }
 zstd = { workspace = true }
 
 [dev-dependencies]
+futures = { workspace = true, features = ["async-await"] }
 pretty_assertions = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

@@ -28,6 +28,7 @@ fn namespace_with(tools: &[&str]) -> DynamicToolSpec {
                         "additionalProperties": false,
                     }),
                     defer_loading: false,
+                    output_schema: None,
                 })
             })
             .collect(),

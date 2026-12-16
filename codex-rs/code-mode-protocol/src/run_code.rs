@@ -20,7 +20,12 @@ use crate::ToolNamespaceDescription;
 use crate::description::MCP_TYPESCRIPT_PREAMBLE;
 use crate::description::definition_input_type;
 use crate::description::definition_output_type;
+use crate::json_schema_types::SchemaComposition;
 use crate::normalize_code_mode_identifier;
+
+/// The `run_code` declarations render composition keywords one way, for the
+/// model and the TypeScript checker alike.
+const RUN_CODE_COMPOSITION: SchemaComposition = SchemaComposition::Legacy;
 
 /// The name open models call Code Mode's `exec` by.
 pub const RUN_CODE_TOOL_NAME: &str = "run_code";
@@ -268,16 +273,22 @@ fn render_sdk(
         let args_start = line_count(&args_map);
         let output_start = line_count(&output_map);
         let (input_type, output_type) = if !checker {
-            (definition_input_type(tool), definition_output_type(tool))
+            (
+                definition_input_type(tool, RUN_CODE_COMPOSITION),
+                definition_output_type(tool, RUN_CODE_COMPOSITION),
+            )
         } else if untyped_tools.contains(name) {
             ("any".to_string(), "any".to_string())
         } else {
             let output_type = if tool.output_schema.is_some() {
-                definition_output_type(tool)
+                definition_output_type(tool, RUN_CODE_COMPOSITION)
             } else {
                 "any".to_string()
             };
-            (definition_input_type(tool), output_type)
+            (
+                definition_input_type(tool, RUN_CODE_COMPOSITION),
+                output_type,
+            )
         };
         push_map_entry(
             &mut args_map,
@@ -364,8 +375,8 @@ pub fn render_run_code_tool_declaration(definition: &ToolDefinition) -> String {
         &mut args_map,
         &mut output_map,
         &name,
-        &definition_input_type(definition),
-        &definition_output_type(definition),
+        &definition_input_type(definition, RUN_CODE_COMPOSITION),
+        &definition_output_type(definition, RUN_CODE_COMPOSITION),
     );
     format!("interface ToolArgsMap {{\n{args_map}}}\ninterface ToolOutputMap {{\n{output_map}}}")
 }

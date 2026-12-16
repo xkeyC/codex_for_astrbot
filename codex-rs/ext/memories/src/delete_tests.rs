@@ -37,7 +37,7 @@ use crate::tools::DeleteMemoryTool;
 const NOTE: &str = "2026-05-26T13-42-08-remember-this.md";
 const OTHER_NOTE: &str = "2026-05-26T13-42-09-and-this.md";
 
-type MemoryTool = Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>;
+type MemoryTool = Arc<dyn ToolExecutor>;
 
 struct Fixture {
     _tempdir: tempfile::TempDir,

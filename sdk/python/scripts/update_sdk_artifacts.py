@@ -340,6 +340,11 @@ def _variant_definition_name(base: str, variant: dict[str, Any]) -> str | None:
     # those titles from the branch discriminator or other identifying shape.
     props = variant.get("properties")
     if isinstance(props, dict):
+        # Preserve explicit titles for kind-tagged unions without renaming older SDK types.
+        kind = _literal_from_property(props, "kind")
+        if kind is not None and variant.get("title") == f"{_to_pascal_case(kind)}{base}":
+            return variant["title"]
+
         for key in DISCRIMINATOR_KEYS:
             literal = _literal_from_property(props, key)
             if literal is None:
@@ -608,6 +613,7 @@ def generate_v2_all(schema_dir: Path, *, format_output: bool = True) -> None:
     _preserve_inline_media_class_names(out_path)
     _add_legacy_image_generation_thread_item_alias(out_path)
     _preserve_open_enum(out_path, "CodexErrorInfoValue", allow_empty=True)
+    _preserve_open_enum(out_path, "DaybreakAvailability")
     _preserve_reasoning_effort_enum(out_path)
     _preserve_thread_source_enum(out_path)
     _preserve_open_enum(out_path, "PlanType")

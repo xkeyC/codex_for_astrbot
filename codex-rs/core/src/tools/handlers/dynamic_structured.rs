@@ -19,6 +19,7 @@
 //! dump into the output. Model-facing output for direct calls is unchanged.
 
 use codex_code_mode::ATTACH_IMAGES_KEY;
+use codex_code_mode::CodeModeToolResult;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ImageReference;
@@ -119,8 +120,12 @@ impl ToolOutput for StructuredDynamicToolOutput {
         self.inner.post_tool_use_response(call_id, payload)
     }
 
-    fn code_mode_result(&self, _payload: &ToolPayload) -> JsonValue {
-        structured_code_mode_result(&self.inner.body, self.inner.success)
+    fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
+        // The script gets this object as is (not as an MCP result to unwrap).
+        CodeModeToolResult::Json(structured_code_mode_result(
+            &self.inner.body,
+            self.inner.success,
+        ))
     }
 }
 

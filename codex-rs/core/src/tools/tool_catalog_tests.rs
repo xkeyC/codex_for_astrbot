@@ -19,6 +19,7 @@ fn function(name: &str, description: &str, defer_loading: bool) -> DynamicToolFu
         name: name.to_string(),
         description: description.to_string(),
         input_schema: json!({"type": "object", "properties": {}}),
+        output_schema: None,
         defer_loading,
     }
 }

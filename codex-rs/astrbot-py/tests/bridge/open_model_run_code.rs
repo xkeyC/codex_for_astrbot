@@ -49,6 +49,7 @@ fn tools() -> Vec<DynamicToolSpec> {
                 "additionalProperties": false,
             }),
             defer_loading: false,
+            output_schema: None,
         }),
         DynamicToolSpec::Namespace(DynamicToolNamespaceSpec {
             name: "astrbot".to_string(),
@@ -62,6 +63,7 @@ fn tools() -> Vec<DynamicToolSpec> {
                         "properties": { "code": { "type": "number" } },
                     }),
                     defer_loading: true,
+                    output_schema: None,
                 },
             )],
         }),

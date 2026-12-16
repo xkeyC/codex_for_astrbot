@@ -218,6 +218,7 @@ async fn live_chat_provider_calls_a_tool_and_remembers() -> Result<()> {
             "additionalProperties": false,
         }),
         defer_loading: false,
+        output_schema: None,
     });
     let thread = base
         .thread_manager
@@ -410,7 +411,9 @@ async fn signed_thinking_goes_back_whole_to_its_provider_only() -> Result<()> {
     let third = assistant_messages(&requests[2]);
     assert_eq!(third.len(), 2, "{third:?}");
     assert!(
-        third.iter().all(|message| message.get("thinking_blocks").is_none()),
+        third
+            .iter()
+            .all(|message| message.get("thinking_blocks").is_none()),
         "{third:?}"
     );
     Ok(())

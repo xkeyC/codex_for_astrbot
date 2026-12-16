@@ -50,7 +50,6 @@ fn start_params() -> ConversationStartParams {
         realtime_session_id: None,
         transport: None,
         version: None,
-        voice: None,
     }
 }
 
@@ -500,6 +499,7 @@ async fn a_turn_calling_the_silence_tool_is_cut_off_and_asks_the_model_no_more()
                 description: "Says nothing.".to_string(),
                 input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
                 defer_loading: false,
+                output_schema: None,
             })],
             ..StartThreadOptions::new(base.config.clone())
         })

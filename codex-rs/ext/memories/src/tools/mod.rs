@@ -37,7 +37,7 @@ pub(crate) use scoped_ad_hoc_note::ScopedAddAdHocNoteTool;
 pub(crate) fn memory_tools<B>(
     backend: B,
     metrics_client: Option<MetricsClient>,
-) -> Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>>
+) -> Vec<Arc<dyn ToolExecutor>>
 where
     B: MemoriesBackend,
 {
@@ -70,7 +70,7 @@ where
 pub(crate) fn maintenance_tools<B>(
     backend: B,
     metrics_client: Option<MetricsClient>,
-) -> Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>>
+) -> Vec<Arc<dyn ToolExecutor>>
 where
     B: MemoriesBackend,
 {

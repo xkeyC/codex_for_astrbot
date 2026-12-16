@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::storage::AuthStorageBackend;
 use crate::auth::storage::FileAuthStorage;
 use crate::auth::storage::get_auth_file;
 use crate::token_data::IdTokenInfo;
@@ -558,6 +559,7 @@ async fn stored_agent_identity_jwt_keeps_auth_json_unchanged() -> anyhow::Result
     .await?
     .expect("auth should load");
 
+    assert_single_login_only(&AuthManager::from_auth_for_testing(auth.clone()));
     let CodexAuth::AgentIdentity(agent_identity_auth) = auth else {
         panic!("stored JWT should load as agent identity auth");
     };
@@ -1650,6 +1652,59 @@ impl ExternalAuth for RefreshingExternalAuth {
     }
 }
 
+#[tokio::test]
+async fn initial_external_auth_preserves_policy_until_owner_changes() {
+    let codex_home = tempdir().unwrap();
+    let controller = codex_http_client::NetworkPolicyController::default();
+    let policy = controller.policy();
+    assert!(controller.publish(
+        policy.revision(),
+        codex_http_client::DestinationPolicy::Restricted {
+            allowed_hosts: std::collections::BTreeSet::from(["allowed.example".to_string()]),
+        },
+    ));
+    let allowed = "https://allowed.example/".parse().unwrap();
+    let blocked = "https://blocked.example/".parse().unwrap();
+    let permit = policy.acquire(&allowed).unwrap();
+    let manager = AuthManager::new(
+        codex_home.path().to_path_buf(),
+        /*enable_codex_api_key_env*/ false,
+        AuthCredentialsStoreMode::Ephemeral,
+        /*forced_chatgpt_workspace_id*/ None,
+        /*chatgpt_base_url*/ None,
+        AuthKeyringBackendKind::default(),
+        AuthRouteConfig::from_http_client_factory(
+            crate::test_support::transport_default_auth_route_config()
+                .http_client_factory()
+                .clone()
+                .with_network_policy(policy.clone()),
+        ),
+    )
+    .await
+    .with_initial_external_auth(Arc::new(RefreshingExternalAuth {
+        initial: CodexAuth::from_api_key("initial-owner"),
+        refreshed: CodexAuth::from_api_key("another-owner"),
+    }))
+    .await
+    .unwrap();
+
+    assert_eq!(
+        manager.auth_cached().unwrap().api_key(),
+        Some("initial-owner")
+    );
+    assert!(permit.check().is_ok());
+    assert!(policy.acquire(&allowed).is_ok());
+    assert!(policy.acquire(&blocked).is_err());
+
+    manager.refresh_token().await.unwrap();
+    assert_eq!(
+        manager.auth_cached().unwrap().api_key(),
+        Some("another-owner")
+    );
+    assert!(permit.check().is_err());
+    assert!(policy.acquire(&allowed).is_err());
+}
+
 fn external_header_auth(account_id: Option<&'static str>) -> CodexAuth {
     let mut headers = http::HeaderMap::new();
     headers.insert(
@@ -1973,6 +2028,7 @@ async fn external_auth_provider_can_install_headers() {
         .await
         .expect("external auth should install");
 
+    assert_single_login_only(&manager);
     assert!(!manager.reload_with_cached_auth().await.unwrap());
     assert_eq!(manager.auth_cached(), Some(auth));
     assert!(
@@ -2528,6 +2584,27 @@ async fn load_auth_reads_personal_access_token_from_env() {
         );
         assert_eq!(auth.account_plan_type(), Some(AccountPlanType::Business));
         assert!(auth.is_fedramp_account());
+        let mut config = build_config(
+            codex_home.path(),
+            /*forced_login_method*/ None,
+            /*forced_chatgpt_workspace_id*/ None,
+        )
+        .await;
+        config.auth_credentials_store_mode = auth_credentials_store_mode;
+        for workspace in [WORKSPACE_ID_ALLOWED, WORKSPACE_ID_DISALLOWED] {
+            config.forced_chatgpt_workspace_id = Some(vec![workspace.into()]);
+            assert_eq!(
+                config
+                    .load_auth_with_cached_auth(
+                        /*enable_codex_api_key_env*/ false,
+                        Some(&[AuthMode::PersonalAccessToken]),
+                        Some(&auth),
+                    )
+                    .await
+                    .unwrap(),
+                (workspace == WORKSPACE_ID_ALLOWED).then(|| auth.clone()),
+            );
+        }
     }
     assert!(
         !get_auth_file(codex_home.path()).exists(),
@@ -2653,6 +2730,7 @@ async fn personal_access_token_does_not_offer_unauthorized_recovery() {
         .await,
     );
 
+    assert_single_login_only(&manager);
     let recovery = manager.unauthorized_recovery();
 
     assert!(!recovery.has_next());
@@ -3163,6 +3241,12 @@ async fn enforce_login_restrictions_blocks_env_api_key_when_chatgpt_required() {
     );
 }
 
+fn assert_single_login_only(manager: &AuthManager) {
+    manager.saved_account_policy().set_enabled(/*enabled*/ true);
+    assert!(!manager.supports_saved_accounts());
+    assert!(manager.saved_accounts().is_err());
+}
+
 fn agent_identity_record(account_id: &str) -> AgentIdentityAuthRecord {
     let key_material =
         codex_agent_identity::generate_agent_key_material().expect("generate agent key material");
@@ -3528,4 +3612,43 @@ async fn missing_plan_type_maps_to_unknown() {
     .expect("auth available");
 
     pretty_assertions::assert_eq!(auth.account_plan_type(), Some(AccountPlanType::Unknown));
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn failed_logout_keeps_external_identity_selected() {
+    let home = tempdir().unwrap();
+    let _access_token_guard = remove_access_token_env_var();
+    let config = build_config(
+        home.path(),
+        /*forced_login_method*/ None,
+        /*forced_chatgpt_workspace_id*/ None,
+    )
+    .await;
+    let manager =
+        AuthManager::shared_from_auth_config(config, /*enable_codex_api_key_env*/ false)
+            .await
+            .unwrap();
+    std::fs::write(
+        home.path().join("auth.json"),
+        r#"{"OPENAI_API_KEY":"stored"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir(home.path().join("auth.json.lock")).unwrap();
+    manager
+        .set_external_auth(Arc::new(StaticExternalAuth(CodexAuth::from_api_key(
+            "selected",
+        ))))
+        .await
+        .unwrap();
+    for revoke in [false, true] {
+        let result = if revoke {
+            manager.logout_with_revoke().await
+        } else {
+            manager.logout().await
+        };
+        assert!(result.is_err());
+        assert!(manager.has_external_auth());
+        assert_eq!(manager.auth_cached().unwrap().api_key(), Some("selected"));
+    }
 }

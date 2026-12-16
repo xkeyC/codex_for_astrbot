@@ -10,6 +10,7 @@ pub(crate) mod responses_websocket;
 mod responses_websocket_probe;
 pub(crate) mod search;
 mod session;
+pub(crate) mod usage;
 
 pub use chat::ChatClient;
 pub use chat::ChatOptions;
@@ -42,3 +43,5 @@ pub use responses_websocket_probe::ResponsesWebsocketProbe;
 pub use responses_websocket_probe::ResponsesWebsocketProbeError;
 pub use responses_websocket_probe::ResponsesWebsocketProbeFailureStage;
 pub use search::SearchClient;
+pub use usage::CurrentUserSpend;
+pub use usage::get_current_user_usage;

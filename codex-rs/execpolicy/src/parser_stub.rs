@@ -1,9 +1,9 @@
 //! fork: `PolicyParser` without the Starlark interpreter (feature `starlark`
 //! off). Empty rule files parse to an empty policy; anything else is an error.
 
+use crate::Policy;
 use crate::error::Error;
 use crate::error::Result;
-use crate::policy::Policy;
 
 #[derive(Default)]
 pub struct PolicyParser {

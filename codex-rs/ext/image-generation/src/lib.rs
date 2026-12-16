@@ -35,5 +35,6 @@ pub struct SavedImage {
 pub type SavedImageHook =
     Arc<dyn Fn(SavedImage) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
 
-pub(crate) const IMAGE_GEN_NAMESPACE: &str = "image_gen";
+pub(crate) const IMAGE_GEN_NAMESPACE: &str =
+    codex_config::types::ImageGenerationSettings::NAMESPACE;
 pub(crate) const IMAGEGEN_TOOL_NAME: &str = "imagegen";

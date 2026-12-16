@@ -21,6 +21,7 @@ use super::prepare_program;
 fn web_search() -> ToolDefinition {
     ToolDefinition {
         name: "web_search".to_string(),
+        signature: None,
         tool_name: ToolName::plain("web_search"),
         description: "Searches the web.".to_string(),
         kind: CodeModeToolKind::Function,
@@ -56,6 +57,7 @@ fn web_search() -> ToolDefinition {
 fn history() -> ToolDefinition {
     ToolDefinition {
         name: "astrbot__get_history".to_string(),
+        signature: None,
         tool_name: ToolName::namespaced("astrbot__", "get_history"),
         description: "Reads a group's history.\nNewest first.".to_string(),
         kind: CodeModeToolKind::Function,
@@ -76,6 +78,7 @@ fn history() -> ToolDefinition {
 fn vault() -> ToolDefinition {
     ToolDefinition {
         name: "astrbot__vault".to_string(),
+        signature: None,
         tool_name: ToolName::namespaced("astrbot__", "vault"),
         description: "Opens the vault.".to_string(),
         kind: CodeModeToolKind::Function,
@@ -90,6 +93,7 @@ fn vault() -> ToolDefinition {
 fn tool_search() -> ToolDefinition {
     ToolDefinition {
         name: "tool_search".to_string(),
+        signature: None,
         tool_name: ToolName::plain("tool_search"),
         description: "upstream guidance".to_string(),
         kind: CodeModeToolKind::Function,
@@ -106,6 +110,7 @@ fn tool_search() -> ToolDefinition {
 fn apply_patch() -> ToolDefinition {
     ToolDefinition {
         name: "apply_patch".to_string(),
+        signature: None,
         tool_name: ToolName::plain("apply_patch"),
         description: "Applies a patch.".to_string(),
         kind: CodeModeToolKind::Freeform,
@@ -273,6 +278,7 @@ fn the_prompt_declarations_compile() {
     )]);
     let mcp = ToolDefinition {
         name: "mcp__docs__read".to_string(),
+        signature: None,
         tool_name: ToolName::namespaced("mcp__docs__", "read"),
         output_schema: Some(json!({
             "type": "object",

@@ -24,8 +24,6 @@ use codex_protocol::protocol::Op;
 use codex_protocol::protocol::RealtimeAudioFrame;
 use codex_protocol::protocol::RealtimeConversationVersion;
 use codex_protocol::protocol::RealtimeOutputModality;
-use codex_protocol::protocol::RealtimeVoice;
-use codex_protocol::protocol::RealtimeVoicesList;
 use serde::Deserialize;
 use serde::Deserializer;
 
@@ -84,8 +82,6 @@ pub struct RealtimeStartRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub version: Option<RealtimeConversationVersion>,
-    #[serde(default)]
-    pub voice: Option<RealtimeVoice>,
     #[serde(default)]
     pub delegation_ack_filler: Option<bool>,
     #[serde(default)]
@@ -155,7 +151,6 @@ impl RealtimeStartRequest {
                 }
             }),
             version: self.version,
-            voice: self.voice.map(Some),
         }
     }
 }
@@ -164,11 +159,6 @@ impl RealtimeStartRequest {
 /// "voice_event"`.
 pub fn parse_text_role(role: &str) -> Result<ConversationTextRole> {
     Ok(serde_json::from_value(serde_json::Value::from(role))?)
-}
-
-/// The voices each realtime version accepts; static, so no thread is needed.
-pub fn list_voices() -> RealtimeVoicesList {
-    RealtimeVoicesList::builtin()
 }
 
 impl Engine {

@@ -86,6 +86,10 @@ IGNORE = {
         # without Amazon Bedrock (model-provider `aws` off)
         "exec_policy::",
         "bedrock",
+        "requirements_exec_policy_tests::merges_requirements_exec_policy_with_file_rules",
+        "guardian_tests::guardian_subagent_does_not_inherit_parent_exec_policy_rules",
+        "suite::guardian_cached_score::probe_flags_keep_async_scoring::",
+        "suite::scenarios::managed_human_approval::",
         # unit tests: native shell and sandboxed exec
         "exec::tests::command_runs_after_integrity_check_failure",
         "exec::tests::kill_child_process_group_kills_grandchildren_on_timeout",

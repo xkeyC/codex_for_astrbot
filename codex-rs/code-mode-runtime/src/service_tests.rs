@@ -18,6 +18,7 @@ use crate::FunctionCallOutputContentItem;
 use crate::ToolDefinition;
 use codex_code_mode_protocol::CodeModeSession;
 use codex_code_mode_protocol::CodeModeSessionCellExecutionLimits;
+use codex_code_mode_protocol::CodeModeToolResult;
 use codex_code_mode_protocol::NotificationFuture;
 use codex_code_mode_protocol::ToolInvocationFuture;
 use codex_protocol::ToolName;
@@ -500,7 +501,7 @@ impl CodeModeSessionDelegate for ReleasableToolDelegate {
         self.tool_started.notify_one();
         Box::pin(async move {
             tokio::select! {
-                _ = self.tool_release.notified() => Ok(JsonValue::Null),
+                _ = self.tool_release.notified() => Ok(CodeModeToolResult::from(JsonValue::Null)),
                 _ = cancellation_token.cancelled() => Err("cancelled".to_string()),
             }
         })
@@ -543,6 +544,7 @@ fn echo_tool() -> ToolDefinition {
         description: String::new(),
         kind: CodeModeToolKind::Function,
         input_schema: None,
+        signature: None,
         input_schema_max_bytes: None,
         output_schema: None,
     }
@@ -2550,7 +2552,7 @@ impl CodeModeSessionDelegate for FixedResultDelegate {
         _invocation: CodeModeNestedToolCall,
         _cancellation_token: CancellationToken,
     ) -> ToolInvocationFuture<'a> {
-        let result = self.0.clone();
+        let result = CodeModeToolResult::Json(self.0.clone());
         Box::pin(async move { Ok(result) })
     }
 
@@ -2579,6 +2581,8 @@ async fn a_tool_result_attaching_images_shows_them_and_hides_them_from_the_scrip
     let request = ExecuteRequest {
         enabled_tools: vec![echo_tool()],
         source: r#"const r = await tools.echo({}); text(Object.keys(r).join(","));"#.to_string(),
+        // Long enough to finish under load: a 1 ms yield returns Yielded.
+        yield_time_ms: Some(10_000),
         ..execute_request("")
     };
     let response = service
@@ -2713,6 +2717,8 @@ async fn a_truncated_image_attached_to_a_tool_result_becomes_a_note() {
     let request = ExecuteRequest {
         enabled_tools: vec![echo_tool()],
         source: r#"await tools.echo({});"#.to_string(),
+        // Long enough to finish under load: a 1 ms yield returns Yielded.
+        yield_time_ms: Some(10_000),
         ..execute_request("")
     };
     let response = service

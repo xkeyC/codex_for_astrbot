@@ -564,8 +564,13 @@ pub(crate) async fn compact_in_parts(
             )));
             let mut part_history = history.clone();
             part_history.replace_annotated(input);
-            let prompt_input =
-                crate::compact::compaction_prompt_input(sess, step_context, &part_history).await;
+            let (prompt_input, _) = crate::compact::compaction_prompt_input(
+                sess,
+                step_context,
+                &part_history,
+                /*budget_audio*/ false,
+            )
+            .await;
             let last_resort;
             let prompt = crate::compact::compaction_prompt(
                 step_context,

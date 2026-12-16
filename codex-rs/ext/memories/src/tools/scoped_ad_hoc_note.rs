@@ -66,7 +66,7 @@ pub(crate) struct ScopedAddAdHocNoteTool<B> {
     pub(crate) metrics_client: Option<MetricsClient>,
 }
 
-impl<'call, B> ToolExecutor<ToolCall<'call>> for ScopedAddAdHocNoteTool<B>
+impl<B> ToolExecutor for ScopedAddAdHocNoteTool<B>
 where
     B: MemoriesBackend,
 {
@@ -81,10 +81,7 @@ where
         )
     }
 
-    fn handle<'a>(&'a self, call: ToolCall<'call>) -> codex_extension_api::ToolExecutorFuture<'a>
-    where
-        'call: 'a,
-    {
+    fn handle<'a>(&'a self, call: ToolCall<'a>) -> codex_extension_api::ToolExecutorFuture<'a> {
         Box::pin(self.handle_call(call))
     }
 }

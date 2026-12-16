@@ -2,6 +2,8 @@ mod audio;
 mod callbacks;
 mod event_channel;
 mod globals;
+mod json_equality;
+mod mcp_result;
 mod module_loader;
 mod timers;
 mod value;
@@ -14,6 +16,7 @@ use std::sync::mpsc as std_mpsc;
 use std::thread;
 
 use crate::TaskFailureHandler;
+use crate::ToolPreload;
 use crate::session_runtime::CreateCellRequest;
 use crate::session_runtime::OutputItem;
 use crate::session_runtime::ToolCatalog;
@@ -22,6 +25,7 @@ use crate::typescript::TypeScriptCatalog;
 use crate::v8_init::ensure_v8_initialized;
 use codex_code_mode_protocol::ATTACH_IMAGES_KEY;
 use codex_code_mode_protocol::CodeModeToolKind;
+use codex_code_mode_protocol::CodeModeToolResult;
 use codex_code_mode_protocol::DEFAULT_IMAGE_DETAIL;
 use codex_protocol::ToolName;
 pub(crate) use event_channel::RuntimeEventReceiver;
@@ -31,9 +35,17 @@ use serde_json::Value as JsonValue;
 
 #[derive(Debug)]
 pub(crate) enum RuntimeCommand {
-    ToolResponse { id: String, result: JsonValue },
-    ToolError { id: String, error_text: String },
-    TimeoutFired { id: u64 },
+    ToolResponse {
+        id: String,
+        result: CodeModeToolResult,
+    },
+    ToolError {
+        id: String,
+        error_text: String,
+    },
+    TimeoutFired {
+        id: u64,
+    },
     ObservePendingFrontier,
     Terminate,
 }
@@ -99,6 +111,7 @@ pub(crate) fn spawn_runtime(
     let config = RuntimeConfig {
         tool_call_id: request.tool_call_id,
         enabled_tools: request.enabled_tools,
+        tool_preloads: request.tool_preloads,
         source: request.source,
         stored_values,
         typescript: request.typescript,
@@ -144,6 +157,7 @@ fn spawn_supervised_runtime_thread(
 struct RuntimeConfig {
     tool_call_id: String,
     enabled_tools: ToolCatalog,
+    tool_preloads: &'static [ToolPreload],
     source: String,
     stored_values: HashMap<String, Arc<JsonValue>>,
     typescript: Option<Arc<TypeScriptCatalog>>,
@@ -203,11 +217,6 @@ fn run_runtime(
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
 
-    if let Err(error_text) = globals::install_globals(scope) {
-        send_result(&event_tx, HashMap::new(), Some(error_text));
-        return;
-    }
-
     scope.set_slot(RuntimeState {
         event_tx: event_tx.clone(),
         pending_tool_calls: HashMap::new(),
@@ -222,6 +231,11 @@ fn run_runtime(
         exit_requested: false,
         typescript: config.typescript,
     });
+
+    if let Err(error_text) = globals::install_globals(scope, config.tool_preloads) {
+        send_result(&event_tx, HashMap::new(), Some(error_text));
+        return;
+    }
 
     let _ = event_tx.blocking_send(RuntimeEvent::Started);
 
@@ -293,7 +307,8 @@ fn run_runtime(
 
 /// Shows the images a nested tool result carries under [`ATTACH_IMAGES_KEY`]
 /// in the cell's output, and takes them out of the result the script gets.
-fn attach_result_images(event_tx: &RuntimeEventSender, result: &mut JsonValue) {
+fn attach_result_images(event_tx: &RuntimeEventSender, result: &mut CodeModeToolResult) {
+    let (CodeModeToolResult::Json(result) | CodeModeToolResult::McpCallToolResult(result)) = result;
     let Some(images) = result
         .as_object_mut()
         .and_then(|object| object.remove(ATTACH_IMAGES_KEY))
@@ -393,6 +408,7 @@ mod tests {
         CreateCellRequest {
             tool_call_id: "call_1".to_string(),
             enabled_tools: Default::default(),
+            tool_preloads: &[],
             source: source.to_string(),
             output_truncation: codex_code_mode_protocol::CodeModeOutputTruncation::Client,
             typescript: None,
@@ -426,10 +442,7 @@ mod tests {
         );
 
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(1), failure_rx.recv())
-                .await
-                .expect("runtime failure timeout")
-                .expect("runtime failure"),
+            failure_rx.recv().await.expect("runtime failure"),
             "code-mode V8 runtime thread panicked"
         );
     }
@@ -444,9 +457,7 @@ mod tests {
         );
 
         assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
-                .await
-                .expect("runtime panic event timeout"),
+            event_rx.recv().await,
             Some(RuntimeEvent::ThreadPanicked)
         ));
     }

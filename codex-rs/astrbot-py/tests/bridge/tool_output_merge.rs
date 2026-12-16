@@ -83,6 +83,7 @@ async fn thread(server: &MockServer, provider: Provider, open_model: bool) -> Re
                 description: "Looks a key up.".to_string(),
                 input_schema: json!({"type": "object", "properties": {}}),
                 defer_loading: false,
+                output_schema: None,
             })],
             ..StartThreadOptions::new(base_test.config.clone())
         })

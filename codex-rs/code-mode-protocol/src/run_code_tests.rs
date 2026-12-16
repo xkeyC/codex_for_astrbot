@@ -15,6 +15,7 @@ fn options() -> RunCodeDescriptionOptions {
 fn lookup() -> ToolDefinition {
     ToolDefinition {
         name: "astrbot__lookup".to_string(),
+        signature: None,
         tool_name: ToolName::namespaced("astrbot__", "lookup"),
         description: "Looks a key up.\nReturns its value.".to_string(),
         kind: CodeModeToolKind::Function,
@@ -32,6 +33,7 @@ fn lookup() -> ToolDefinition {
 fn apply_patch() -> ToolDefinition {
     ToolDefinition {
         name: "apply_patch".to_string(),
+        signature: None,
         tool_name: ToolName::plain("apply_patch"),
         description: "Applies a patch.".to_string(),
         kind: CodeModeToolKind::Freeform,
@@ -96,6 +98,7 @@ declare const tools: { [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOu
 fn mentions_tool_search_and_mcp_types_only_when_used() {
     let search = ToolDefinition {
         name: "tool_search".to_string(),
+        signature: None,
         tool_name: ToolName::plain("tool_search"),
         description: "upstream guidance".to_string(),
         kind: CodeModeToolKind::Function,
@@ -163,6 +166,7 @@ fn says_the_program_is_typescript_and_declares_generated_image() {
 fn checker_declarations_accept_more_than_the_prompt_and_drop_comments() {
     let typed = ToolDefinition {
         name: "typed".to_string(),
+        signature: None,
         tool_name: ToolName::plain("typed"),
         output_schema: Some(
             json!({ "type": "object", "properties": { "n": { "type": "number" } } }),
@@ -231,6 +235,7 @@ declare const tools: { [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOu
 fn checker_declarations_track_multi_line_entries() {
     let described = ToolDefinition {
         name: "described".to_string(),
+        signature: None,
         tool_name: ToolName::plain("described"),
         input_schema: Some(json!({
             "type": "object",

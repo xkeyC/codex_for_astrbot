@@ -274,12 +274,15 @@ pub(super) async fn handle_start(
         // own fanout no longer can, the conversation was taken here).
         let previous_sub_id = previous.sub_id.clone();
         stop_conversation_state(previous, RealtimeFanoutTaskStop::Await).await;
-        send_realtime_conversation_closed(
+        if let Err(err) = send_realtime_conversation_closed(
             sess,
             previous_sub_id,
             RealtimeConversationEnd::Requested,
         )
-        .await;
+        .await
+        {
+            warn!("failed to send the replaced conversation's close: {err}");
+        }
     }
 
     let (audio_tx, audio_rx) =
@@ -428,8 +431,10 @@ pub(super) async fn handle_start(
         // In a task of its own: a fanout task can be aborted.
         let recording = Arc::clone(&sess_clone);
         let _ = tokio::spawn(async move { record_end(&recording).await }).await;
-        if ended_here {
-            send_realtime_conversation_closed(&sess_clone, sub_id, end).await;
+        if ended_here
+            && let Err(err) = send_realtime_conversation_closed(&sess_clone, sub_id, end).await
+        {
+            warn!("failed to send the realtime conversation's close: {err}");
         }
     });
     sess.conversation
@@ -1391,8 +1396,10 @@ impl Resampler {
             .chunks_exact(2 * channels)
             .map(|chunk| {
                 chunk
-                    .chunks_exact(2)
-                    .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from(i16::from_le_bytes(*b)))
                     .sum::<f32>()
                     / channels as f32
             })
