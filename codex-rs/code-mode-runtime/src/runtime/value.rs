@@ -47,7 +47,30 @@ pub(super) fn normalize_output_content(
     let block = v8_value_to_json(scope, value)?
         .filter(JsonValue::is_object)
         .ok_or_else(|| CONTENT_HELPER_EXPECTS_MESSAGE.to_string())?;
-    mcp_output_item(&block)
+    let item = mcp_output_item(&block)?;
+    if let OutputItem::InputImage { image_url, .. } = &item {
+        check_output_image(image_url)?;
+    }
+    Ok(item)
+}
+
+/// Fork addition: a recognized image whose data ends early (base64 the
+/// script truncated) fails here, where the script can still fix it. The JPEG
+/// decoder on the prompt path would accept it and the model server would
+/// reject it on every later request of the thread. Other bad payloads are left
+/// to prompt preparation, which already turns undecodable images into text.
+fn check_output_image(image_url: &str) -> Result<(), String> {
+    match codex_utils_image::check_image_data_url(image_url) {
+        Err(error @ codex_utils_image::ImageProcessingError::IncompleteImage { .. }) => {
+            Err(format!("Tool call failed: invalid image output: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Why an image from a nested tool result cannot be shown, if it cannot.
+pub(super) fn output_image_problem(image_url: &str) -> Option<String> {
+    check_output_image(image_url).err()
 }
 
 fn mcp_output_item(block: &JsonValue) -> Result<OutputItem, String> {
@@ -114,6 +137,7 @@ pub(super) fn normalize_output_image(
         if !scheme.eq_ignore_ascii_case("data") {
             return Err(INVALID_IMAGE_URL_ERROR.to_string());
         }
+        check_output_image(&image_url)?;
 
         let detail = if let Some(mut detail) = explicit_detail {
             detail.make_ascii_lowercase();

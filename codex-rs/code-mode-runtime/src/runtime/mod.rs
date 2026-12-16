@@ -306,10 +306,17 @@ fn attach_result_images(event_tx: &RuntimeEventSender, result: &mut JsonValue) {
         .flatten()
         .filter_map(JsonValue::as_str)
     {
-        let _ = event_tx.blocking_send(RuntimeEvent::ContentItem(OutputItem::InputImage {
-            image_url: image_url.to_string(),
-            detail: Some(DEFAULT_IMAGE_DETAIL),
-        }));
+        // Fork: a broken image would fail every later request of the thread.
+        let item = match value::output_image_problem(image_url) {
+            None => OutputItem::InputImage {
+                image_url: image_url.to_string(),
+                detail: Some(DEFAULT_IMAGE_DETAIL),
+            },
+            Some(problem) => OutputItem::InputText {
+                text: format!("[image from the tool result omitted: {problem}]"),
+            },
+        };
+        let _ = event_tx.blocking_send(RuntimeEvent::ContentItem(item));
     }
 }
 

@@ -2073,6 +2073,9 @@ pub fn local_image_content_items_with_label_number(
             ImageProcessingError::Decode { .. } if err.is_invalid_image() => {
                 vec![invalid_image_error_placeholder(path, &err)]
             }
+            ImageProcessingError::IncompleteImage { .. } => {
+                vec![invalid_image_error_placeholder(path, &err)]
+            }
             ImageProcessingError::Decode { .. } => {
                 vec![local_image_error_placeholder(path, &err)]
             }

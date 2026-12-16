@@ -44,6 +44,8 @@ const IMAGE_TOO_LARGE_PLACEHOLDER: &str =
 const UNSUPPORTED_LOW_DETAIL_PLACEHOLDER: &str = "image content omitted because detail 'low' is not supported; use 'high', 'original', or 'auto'";
 const REMOTE_IMAGE_URL_PLACEHOLDER: &str =
     "image content omitted because remote image URLs are not supported";
+/// Fork addition: a cut-off file (often base64 an agent truncated).
+const INCOMPLETE_IMAGE_PLACEHOLDER: &str = "image content omitted because the image data is incomplete (the file ends early, e.g. truncated base64); send the whole image";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ImagePreparationMode {
@@ -162,6 +164,9 @@ impl ImagePreparationError {
                 ImageProcessingError::ImageTooLarge { .. }
                 | ImageProcessingError::ImageTooManyPixels { .. },
             ) => IMAGE_TOO_LARGE_PLACEHOLDER,
+            ImagePreparationError::Processing(ImageProcessingError::IncompleteImage { .. }) => {
+                INCOMPLETE_IMAGE_PLACEHOLDER
+            }
             ImagePreparationError::Processing(_) => IMAGE_PROCESSING_ERROR_PLACEHOLDER,
         }
     }

@@ -2931,6 +2931,7 @@ dependencies = [
  "codex-plugin-host",
  "codex-protocol",
  "codex-utils-audio",
+ "codex-utils-image",
  "codex-utils-output-truncation",
  "codex-utils-string",
  "deno_core_icudata",

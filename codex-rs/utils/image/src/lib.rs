@@ -35,9 +35,14 @@ pub const MAX_SANITIZED_IMAGE_BYTES: usize = 79 * 1024 * 1024;
 const MAX_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 pub mod error;
+mod integrity;
 mod sanitizer;
 
 pub use crate::error::ImageProcessingError;
+pub use crate::integrity::SniffedImageFormat;
+pub use crate::integrity::check_image_complete;
+pub use crate::integrity::check_image_data_url;
+pub use crate::integrity::sniff_image_format;
 
 #[derive(Debug, Clone)]
 pub struct EncodedImage {
@@ -146,6 +151,8 @@ fn load_for_prompt_bytes_uncached(
     mode: PromptImageMode,
     decoder: PromptImageDecoder,
 ) -> Result<EncodedImage, ImageProcessingError> {
+    // Fork: the JPEG decoder accepts a cut-off file and would pass its bytes on.
+    integrity::check_image_complete(&file_bytes)?;
     if decoder == PromptImageDecoder::Sanitizer {
         return sanitizer::sanitize(path, &file_bytes, mode);
     }
@@ -264,7 +271,7 @@ pub fn load_data_url_for_prompt_uncached(
     load_for_prompt_bytes_uncached(Path::new("<data-url-image>"), bytes, mode, decoder)
 }
 
-fn decode_data_url(
+pub(crate) fn decode_data_url(
     image_url: &str,
     decoder: PromptImageDecoder,
 ) -> Result<Vec<u8>, ImageProcessingError> {

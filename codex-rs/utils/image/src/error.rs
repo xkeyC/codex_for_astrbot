@@ -27,6 +27,9 @@ pub enum ImageProcessingError {
     UnsupportedImageFormat { mime: String },
     #[error("invalid image data URL: {reason}")]
     InvalidDataUrl { reason: String },
+    /// Fork addition: the container ends before its structure does.
+    #[error("image data is incomplete: the {format} file ends early (was it truncated?)")]
+    IncompleteImage { format: &'static str },
     #[error("image has too many decoded pixels ({pixels}; max {max})")]
     ImageTooManyPixels { pixels: u64, max: u64 },
     #[error("image {representation} is too large ({size} bytes; max {max} bytes)")]

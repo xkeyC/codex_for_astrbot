@@ -2614,3 +2614,131 @@ async fn a_tool_result_attaching_images_shows_them_and_hides_them_from_the_scrip
         }
     );
 }
+
+/// A JPEG whose scan data ends without an end-of-image marker, as when a
+/// script cuts a base64 screenshot short. The model server's decoder rejects
+/// it, though the prompt path's JPEG decoder would accept it.
+fn truncated_jpeg_data_url() -> String {
+    use base64::Engine;
+    let bytes = [
+        0xFF, 0xD8, // SOI
+        0xFF, 0xDB, 0x00, 0x04, 0x00, 0x00, // DQT (stub)
+        0xFF, 0xDA, 0x00, 0x02, // SOS
+        0x12, 0x34, 0x56, // scan data, no EOI
+    ];
+    format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+fn complete_jpeg_data_url() -> String {
+    use base64::Engine;
+    let bytes = [
+        0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x02, 0x12, 0x34, 0x56,
+        0xFF, 0xD9,
+    ];
+    format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+#[tokio::test]
+async fn image_rejects_a_truncated_image_so_the_script_can_fix_it() {
+    let service = InProcessCodeModeSession::new();
+    let truncated = truncated_jpeg_data_url();
+    let complete = complete_jpeg_data_url();
+    let response = execute(
+        &service,
+        ExecuteRequest {
+            source: format!(
+                r#"
+for (const call of [
+  () => image("{truncated}"),
+  () => image({{image_url: "{truncated}"}}),
+  () => content({{type: "image", data: "{truncated_payload}", mimeType: "image/jpeg"}}),
+]) {{
+  try {{ call(); text("accepted"); }} catch (e) {{ text(String(e)); }}
+}}
+image("{complete}");
+"#,
+                truncated_payload = truncated.split_once(',').unwrap().1,
+            ),
+            yield_time_ms: None,
+            ..execute_request("")
+        },
+    )
+    .await;
+
+    let message = "Tool call failed: invalid image output: image data is incomplete: \
+                   the JPEG file ends early (was it truncated?)";
+    let RuntimeResponse::Result {
+        content_items,
+        error_text,
+        ..
+    } = response
+    else {
+        panic!("expected a result, got {response:?}");
+    };
+    assert_eq!(error_text, None);
+    assert_eq!(
+        content_items,
+        vec![
+            FunctionCallOutputContentItem::InputText {
+                text: message.to_string(),
+            },
+            FunctionCallOutputContentItem::InputText {
+                text: message.to_string(),
+            },
+            FunctionCallOutputContentItem::InputText {
+                text: message.to_string(),
+            },
+            FunctionCallOutputContentItem::InputImage {
+                image_url: complete,
+                detail: Some(crate::DEFAULT_IMAGE_DETAIL),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_truncated_image_attached_to_a_tool_result_becomes_a_note() {
+    let delegate = Arc::new(FixedResultDelegate(serde_json::json!({
+        "content": [],
+        "isError": false,
+        crate::ATTACH_IMAGES_KEY: [truncated_jpeg_data_url(), complete_jpeg_data_url()],
+    })));
+    let service = InProcessCodeModeSession::new();
+    let request = ExecuteRequest {
+        enabled_tools: vec![echo_tool()],
+        source: r#"await tools.echo({});"#.to_string(),
+        ..execute_request("")
+    };
+    let response = service
+        .execute(request, delegate, /*preempt*/ None)
+        .await
+        .unwrap()
+        .initial_response()
+        .await
+        .unwrap();
+
+    let RuntimeResponse::Result { content_items, .. } = response else {
+        panic!("expected a result, got {response:?}");
+    };
+    assert_eq!(
+        content_items,
+        vec![
+            FunctionCallOutputContentItem::InputText {
+                text: "[image from the tool result omitted: Tool call failed: invalid image \
+                       output: image data is incomplete: the JPEG file ends early (was it \
+                       truncated?)]"
+                    .to_string(),
+            },
+            FunctionCallOutputContentItem::InputImage {
+                image_url: complete_jpeg_data_url(),
+                detail: Some(crate::DEFAULT_IMAGE_DETAIL),
+            },
+        ]
+    );
+}

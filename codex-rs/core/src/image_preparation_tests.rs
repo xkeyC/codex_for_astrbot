@@ -718,6 +718,66 @@ async fn preparation_replaces_only_failed_tool_images_and_preserves_metadata() {
     );
 }
 
+/// A JPEG cut short (base64 an agent truncated) decodes leniently on this side
+/// but fails the model server's decoder on every later request; it must
+/// become text on new items and on replayed history alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn truncated_jpeg_in_tool_output_becomes_a_placeholder() {
+    let image = ImageBuffer::from_fn(96, 64, |x, y| Rgba([x as u8, y as u8, 7, 255]));
+    let mut jpeg = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(image)
+        .to_rgb8()
+        .write_to(&mut jpeg, ImageFormat::Jpeg)
+        .expect("encode JPEG");
+    let jpeg = jpeg.into_inner();
+    let truncated = data_url_from_bytes("image/jpeg", &jpeg[..jpeg.len() / 2 / 3 * 3]);
+    let tool_output = |image_url: String| ResponseItem::FunctionCallOutput {
+        id: None,
+        call_id: Some("call-1".to_string()),
+        name: None,
+        namespace: None,
+        output: FunctionCallOutputPayload::from_content_items(vec![
+            FunctionCallOutputContentItem::InputImage {
+                image: ImageReference::Inline { image_url },
+                detail: Some(ImageDetail::High),
+            },
+        ]),
+        internal_chat_message_metadata_passthrough: None,
+    };
+    let expected = ResponseItem::FunctionCallOutput {
+        id: None,
+        call_id: Some("call-1".to_string()),
+        name: None,
+        namespace: None,
+        output: FunctionCallOutputPayload::from_content_items(vec![
+            FunctionCallOutputContentItem::InputText {
+                text: INCOMPLETE_IMAGE_PLACEHOLDER.to_string(),
+            },
+        ]),
+        internal_chat_message_metadata_passthrough: None,
+    };
+
+    for mode in [
+        ImagePreparationMode::default(),
+        ImagePreparationMode {
+            replay: true,
+            ..ImagePreparationMode::default()
+        },
+    ] {
+        let mut items = vec![tool_output(truncated.clone())];
+        prepare_response_items(
+            "image-preparation-thread",
+            /*ephemeral*/ false,
+            &mut items,
+            mode,
+            ImageResizeNoticeMode::Disabled,
+            &InlineAttachmentStore,
+        )
+        .await;
+        assert_eq!(items, vec![expected.clone()], "{mode:?}");
+    }
+}
+
 #[test]
 fn preparation_errors_use_bounded_actionable_placeholders() {
     let cases = [
@@ -742,6 +802,12 @@ fn preparation_errors_use_bounded_actionable_placeholders() {
                 reason: "details remain in logs".to_string(),
             }),
             IMAGE_PROCESSING_ERROR_PLACEHOLDER,
+        ),
+        (
+            ImagePreparationError::Processing(ImageProcessingError::IncompleteImage {
+                format: "JPEG",
+            }),
+            INCOMPLETE_IMAGE_PLACEHOLDER,
         ),
     ];
 
