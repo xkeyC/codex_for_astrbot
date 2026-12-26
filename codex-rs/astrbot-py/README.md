@@ -141,6 +141,8 @@ only a different provider id makes them foreign.
 Protocol additions: a dynamic tool response may set `end_turn` (and `speak`)
 to end the turn without another model request; `set_dynamic_tools` /
 `submit_turn` replace a thread's dynamic tools with history kept.
+`append_assistant_message` records a reply the host wrote in an idle thread
+as the assistant's own, without a turn.
 
 ## Development
 

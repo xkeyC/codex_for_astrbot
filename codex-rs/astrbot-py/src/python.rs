@@ -176,6 +176,23 @@ impl Runtime {
         })
     }
 
+    /// Records `text` in an idle thread's history as the assistant's own
+    /// message, without starting a turn.
+    fn append_assistant_message<'py>(
+        &self,
+        py: Python<'py>,
+        thread_id: String,
+        text: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let engine = Arc::clone(&self.engine);
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            engine
+                .append_assistant_message(&thread_id, text)
+                .await
+                .map_err(runtime_err)
+        })
+    }
+
     /// Next event of the thread as `{"id", "msg": {"type", ...}}` JSON, or
     /// `None` once the thread has terminated and its events are drained.
     ///

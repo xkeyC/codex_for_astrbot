@@ -35,6 +35,7 @@ use codex_login::AuthManager;
 use codex_protocol::ThreadId;
 use codex_protocol::dynamic_tools::DynamicToolResponse;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
@@ -52,6 +53,15 @@ use tokio::sync::RwLock;
 
 use crate::account::Accounts;
 use crate::convert::json_overrides_to_toml;
+
+/// A final answer of the assistant, as a model response would have recorded it.
+pub fn assistant_message(text: String) -> Result<ResponseItem> {
+    Ok(serde_json::from_value(json!({
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": text}],
+    }))?)
+}
 
 const SESSION_SOURCE: &str = "astrbot";
 /// Requests go out as `codex exec` does, so backends that know its identity
@@ -476,6 +486,16 @@ impl Engine {
             self.start_memories(thread_id, &thread).await;
         }
         Ok(submission)
+    }
+
+    /// Records a message in an idle thread's history (and rollout) as the
+    /// assistant's own, without a turn or a model request.
+    pub async fn append_assistant_message(&self, thread_id: &str, text: String) -> Result<()> {
+        let thread = self.thread(thread_id).await?;
+        thread
+            .inject_response_items(vec![assistant_message(text)?])
+            .await?;
+        Ok(())
     }
 
     /// Next event, or `None` once the thread has terminated and its queue is drained.

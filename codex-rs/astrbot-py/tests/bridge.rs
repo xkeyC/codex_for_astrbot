@@ -46,6 +46,8 @@ mod bridge {
 
     #[path = "additional_context_compaction.rs"]
     mod additional_context_compaction;
+    #[path = "append_assistant_message.rs"]
+    mod append_assistant_message;
     #[path = "chat_wire.rs"]
     mod chat_wire;
     #[path = "compaction_cache.rs"]
