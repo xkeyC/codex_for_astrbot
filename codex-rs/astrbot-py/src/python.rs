@@ -193,6 +193,32 @@ impl Runtime {
         })
     }
 
+    /// Compacts an idle thread's history; returns the id of the turn doing it.
+    fn compact<'py>(&self, py: Python<'py>, thread_id: String) -> PyResult<Bound<'py, PyAny>> {
+        let engine = Arc::clone(&self.engine);
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            engine.compact(&thread_id).await.map_err(runtime_err)
+        })
+    }
+
+    /// Has a chat-wire provider cache an idle thread's history. Returns
+    /// `{"input_tokens", "cached_input_tokens"}` JSON, or `null` when the
+    /// thread has no history.
+    fn warm_prompt_cache<'py>(
+        &self,
+        py: Python<'py>,
+        thread_id: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let engine = Arc::clone(&self.engine);
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let usage = engine
+                .warm_prompt_cache(&thread_id)
+                .await
+                .map_err(runtime_err)?;
+            Ok(usage.to_string())
+        })
+    }
+
     /// Next event of the thread as `{"id", "msg": {"type", ...}}` JSON, or
     /// `None` once the thread has terminated and its events are drained.
     ///

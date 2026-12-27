@@ -47,6 +47,8 @@ mod compact_remote_history;
 mod compact_remote_v2;
 mod compact_retained_tool_outputs;
 mod compact_token_budget;
+// AstrBot: fills a chat provider's prefix cache.
+mod prompt_cache_warm;
 // AstrBot: per-provider compaction mode.
 mod provider_compaction;
 mod provider_files;

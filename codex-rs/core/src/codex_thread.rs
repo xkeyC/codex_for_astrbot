@@ -65,6 +65,7 @@ use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::ThreadSettingsSnapshot;
 use codex_protocol::protocol::ThreadSource;
+use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TokenUsageInfo;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::protocol::TurnEnvironmentSelection;
@@ -1159,6 +1160,12 @@ impl CodexThread {
             .submit(Op::ReplaceDynamicTools { tools, reply })
             .await?;
         result.await.unwrap_or(Err(CodexErr::InternalAgentDied))
+    }
+
+    /// AstrBot: sends the idle thread's history once so the provider caches it
+    /// (see `prompt_cache_warm`); the thread itself does not change.
+    pub async fn warm_prompt_cache(&self) -> CodexResult<Option<TokenUsage>> {
+        self.session.warm_prompt_cache().await
     }
 
     /// Persists current settings without emitting a live settings event.

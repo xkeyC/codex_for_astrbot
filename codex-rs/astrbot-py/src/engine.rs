@@ -404,17 +404,18 @@ impl Engine {
     /// The model a thread runs on and its cumulative token usage, for host-side
     /// usage stats. `total_token_usage` only grows when a model response
     /// reports usage, so the difference across a turn is that turn's usage.
+    /// `context_tokens` is what the last request (or compaction) left.
     pub async fn thread_usage(&self, thread_id: &str) -> Result<JsonValue> {
         let thread = self.thread(thread_id).await?;
         let snapshot = thread.config_snapshot().await;
-        let total = thread
-            .token_usage_info()
-            .await
-            .map(|info| info.total_token_usage);
+        let info = thread.token_usage_info().await;
+        let context_tokens = info.as_ref().map(|info| info.last_token_usage.total_tokens);
+        let total = info.map(|info| info.total_token_usage);
         Ok(json!({
             "model": snapshot.model,
             "model_provider": snapshot.model_provider_id,
             "total_token_usage": total,
+            "context_tokens": context_tokens,
         }))
     }
 
@@ -496,6 +497,26 @@ impl Engine {
             .inject_response_items(vec![assistant_message(text)?])
             .await?;
         Ok(())
+    }
+
+    /// Compacts an idle thread's history now. Returns the turn doing it, whose
+    /// events (`error`, `turn_complete`, ...) tell how it went.
+    pub async fn compact(&self, thread_id: &str) -> Result<String> {
+        let thread = self.thread(thread_id).await?;
+        Ok(thread.submit(Op::Compact).await?)
+    }
+
+    /// Has a chat-wire provider cache an idle thread's history, so its next
+    /// turn only processes what it adds. Returns the prompt's size and how
+    /// much of it was cached already; `null` for a thread with no history.
+    pub async fn warm_prompt_cache(&self, thread_id: &str) -> Result<JsonValue> {
+        let usage = self.thread(thread_id).await?.warm_prompt_cache().await?;
+        Ok(usage.map_or(JsonValue::Null, |usage| {
+            json!({
+                "input_tokens": usage.input_tokens,
+                "cached_input_tokens": usage.cached_input_tokens,
+            })
+        }))
     }
 
     /// Next event, or `None` once the thread has terminated and its queue is drained.

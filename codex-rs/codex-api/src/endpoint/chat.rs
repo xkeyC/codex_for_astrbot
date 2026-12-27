@@ -142,6 +142,11 @@ impl<T: HttpTransport> ChatClient<T> {
             tool_results: _,
         } = options;
         let (body, tools) = chat_request(&request, chat);
+        // A limit of one token asks for no answer, only for the prompt to be
+        // processed (and cached); being cut off is then how it ends.
+        let prompt_only = ["max_tokens", "max_completion_tokens"]
+            .iter()
+            .any(|field| body.get(*field).and_then(Value::as_u64) == Some(1));
         let body = EncodedJsonBody::encode(&body)
             .map_err(|e| ApiError::Stream(format!("failed to encode chat request: {e}")))?;
 
@@ -180,6 +185,7 @@ impl<T: HttpTransport> ChatClient<T> {
             self.session.provider().stream_idle_timeout,
             self.sse_telemetry.clone(),
             tools,
+            prompt_only,
         ))
     }
 }
@@ -794,6 +800,7 @@ fn spawn_chat_stream(
     idle_timeout: Duration,
     telemetry: Option<Arc<dyn SseTelemetry>>,
     tools: ToolNames,
+    prompt_only: bool,
 ) -> ResponseStream {
     let upstream_request_id = stream_response
         .headers
@@ -808,6 +815,7 @@ fn spawn_chat_stream(
             idle_timeout,
             telemetry,
             tools,
+            prompt_only,
         )
         .await;
     });
@@ -822,18 +830,20 @@ fn spawn_chat_stream(
 /// Turns a chat completion stream into [`ResponseEvent`]s: reasoning and text
 /// as they come, the tool calls (gathered across chunks) at the end, then
 /// `Completed` with the token usage (which comes in a last, choice-less chunk
-/// once `stream_options.include_usage` is set).
+/// once `stream_options.include_usage` is set). `prompt_only`: the request
+/// wants no answer, so one cut off by the output limit is complete.
 pub(crate) async fn process_chat_sse<S>(
     stream: S,
     tx_event: mpsc::Sender<Result<ResponseEvent, ApiError>>,
     idle_timeout: Duration,
     telemetry: Option<Arc<dyn SseTelemetry>>,
     tools: ToolNames,
+    prompt_only: bool,
 ) where
     S: Stream<Item = Result<bytes::Bytes, codex_client::TransportError>> + Unpin,
 {
     let mut stream = stream.eventsource();
-    let mut state = ChatStream::new(tools);
+    let mut state = ChatStream::new(tools, prompt_only);
     loop {
         let start = Instant::now();
         let response = timeout(idle_timeout, stream.next()).await;
@@ -917,6 +927,7 @@ struct ToolCallState {
 /// A chat completion being received.
 struct ChatStream {
     tools: ToolNames,
+    prompt_only: bool,
     response_id: Option<String>,
     /// The reasoning so far, while it is the open item.
     reasoning: Option<String>,
@@ -935,9 +946,10 @@ struct ChatStream {
 }
 
 impl ChatStream {
-    fn new(tools: ToolNames) -> Self {
+    fn new(tools: ToolNames, prompt_only: bool) -> Self {
         Self {
             tools,
+            prompt_only,
             response_id: None,
             reasoning: None,
             thinking: BTreeMap::new(),
@@ -1213,9 +1225,15 @@ impl ChatStream {
 
     /// Ends the completion: its items, then `Completed`. Cut off at the
     /// output token limit with tool calls (their arguments unfinished) or
-    /// with nothing said (only reasoning), it fails.
+    /// with nothing said (only reasoning), it fails; unless no answer was
+    /// wanted, and then there is only `Completed`.
     async fn finish(&mut self, tx_event: &mpsc::Sender<Result<ResponseEvent, ApiError>>) {
-        if self.finish_reason.as_deref() == Some("length")
+        if self.prompt_only {
+            self.reasoning = None;
+            self.thinking.clear();
+            self.message = None;
+            self.calls.clear();
+        } else if self.finish_reason.as_deref() == Some("length")
             && (!self.calls.is_empty() || self.message.is_none())
         {
             let _ = tx_event

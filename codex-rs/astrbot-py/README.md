@@ -142,7 +142,10 @@ Protocol additions: a dynamic tool response may set `end_turn` (and `speak`)
 to end the turn without another model request; `set_dynamic_tools` /
 `submit_turn` replace a thread's dynamic tools with history kept.
 `append_assistant_message` records a reply the host wrote in an idle thread
-as the assistant's own, without a turn.
+as the assistant's own, without a turn. `compact` compacts an idle thread now,
+and `warm_prompt_cache` sends an idle thread's history to a chat-wire provider
+once (one output token, nothing recorded) so that the provider has it cached
+when the next turn comes.
 
 ## Development
 

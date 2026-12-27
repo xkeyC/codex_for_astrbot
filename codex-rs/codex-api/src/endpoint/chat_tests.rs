@@ -328,7 +328,15 @@ async fn events(body: String, tools: ToolNames) -> Vec<Result<ResponseEvent, Api
         bytes::Bytes::from(body),
     )]);
     let (tx, mut rx) = mpsc::channel(64);
-    process_chat_sse(stream, tx, Duration::from_secs(5), None, tools).await;
+    process_chat_sse(
+        stream,
+        tx,
+        Duration::from_secs(5),
+        None,
+        tools,
+        /*prompt_only*/ false,
+    )
+    .await;
     let mut out = Vec::new();
     while let Ok(event) = rx.try_recv() {
         out.push(event);

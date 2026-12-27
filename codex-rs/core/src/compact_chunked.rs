@@ -39,7 +39,7 @@ use tracing::warn;
 
 use crate::client::ModelClientSession;
 use crate::compact::SUMMARY_PREFIX;
-use crate::compact::drain_summary_only;
+use crate::compact::drain_unrecorded;
 use crate::compact::is_summary_message;
 use crate::context_manager::ContextManager;
 use crate::context_manager::estimate_item_token_count;
@@ -583,7 +583,7 @@ pub(crate) async fn compact_in_parts(
                     shape
                 },
             );
-            match drain_summary_only(
+            match drain_unrecorded(
                 request,
                 sess,
                 step_context,
@@ -593,7 +593,7 @@ pub(crate) async fn compact_in_parts(
             )
             .await
             {
-                Ok(output) => match summary_of(&output) {
+                Ok((output, _)) => match summary_of(&output) {
                     Some(text) => break (end, text),
                     None if no_summary < NO_SUMMARY_RETRIES => {
                         warn!("a compaction part returned no summary; asking again");

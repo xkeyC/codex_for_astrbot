@@ -62,6 +62,7 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::TokenUsage;
 use codex_rollout_trace::InferenceTraceContext;
 use codex_user_input::LocalImagePreparation;
 use codex_user_input::ResolvedUserInput;
@@ -1225,18 +1226,19 @@ async fn drain_to_completed(
     }
 }
 
-/// AstrBot: streams one summarization request and returns its output without
-/// recording anything in the session (no history items, no token usage): a
-/// partial summary of an oversized history belongs only to the final
-/// compaction prompt. See `compact_chunked`.
-pub(crate) async fn drain_summary_only(
+/// AstrBot: streams one request and returns its output and reported usage
+/// without recording anything in the session (no history items, no token
+/// usage): a partial summary of an oversized history belongs only to the
+/// final compaction prompt (`compact_chunked`), and a cache warm-up to
+/// nothing (`prompt_cache_warm`).
+pub(crate) async fn drain_unrecorded(
     request: &mut crate::hook_runtime::sampling::SamplingRequest,
     sess: &Arc<Session>,
     step_context: &Arc<StepContext>,
     client_session: &mut ModelClientSession,
     responses_metadata: &CodexResponsesMetadata,
     prompt: &Arc<Prompt>,
-) -> CodexResult<Vec<ResponseItem>> {
+) -> CodexResult<(Vec<ResponseItem>, Option<TokenUsage>)> {
     let turn_context = step_context.turn.as_ref();
     let cancellation = &step_context.turn_cancellation;
     let mut stream = request
@@ -1279,7 +1281,7 @@ pub(crate) async fn drain_summary_only(
             Ok(ResponseEvent::RateLimits(snapshot)) => {
                 sess.update_rate_limits(turn_context, snapshot).await;
             }
-            Ok(ResponseEvent::Completed { .. }) => return Ok(output),
+            Ok(ResponseEvent::Completed { token_usage, .. }) => return Ok((output, token_usage)),
             Ok(_) => continue,
             Err(e) => return Err(e),
         }
